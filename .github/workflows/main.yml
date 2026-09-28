@@ -30,7 +30,8 @@ jobs:
 
       - name: Free disk space
         # The Android toolchain (two NDKs + CMake) plus caches can exhaust the
-        # runner disk, so clear the big preinstalled packages first.
+        # runner disk, so clear the big preinstalled packages first. Swap is
+        # kept: Gradle/R8 need it, and losing it OOM-killed the build.
         uses: jlumbroso/free-disk-space@v1.3.1
         with:
           tool-cache: false
@@ -39,7 +40,12 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: true
-          swap-storage: true
+          swap-storage: false
+
+      - name: Remove preinstalled Android NDKs
+        # The image ships several NDK versions the build never asks for. Wipe
+        # them so Gradle installs exactly the one resolved NDK.
+        run: sudo rm -rf /usr/local/lib/android/sdk/ndk/*
 
       - name: Set up Java JDK
         uses: actions/setup-java@v4
