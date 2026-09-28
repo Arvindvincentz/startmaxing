@@ -53,8 +53,12 @@ Future<DepthMapAttachment?> buildDepthMapAttachment(
       bandCount: bandCount,
     );
 
-    final png = await rendered.image.toByteData(format: ui.ImageByteFormat.png);
-    rendered.image.dispose();
+    final ByteData? png;
+    try {
+      png = await rendered.image.toByteData(format: ui.ImageByteFormat.png);
+    } finally {
+      rendered.image.dispose();
+    }
     if (png == null) return null;
 
     final dir = await getTemporaryDirectory();

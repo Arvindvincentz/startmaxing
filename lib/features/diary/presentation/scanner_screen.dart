@@ -44,6 +44,7 @@ class _ScannerScreenState extends State<ScannerScreen>
 
   final GlobalKey qrKey = GlobalKey(debugLabel: 'QR');
   QRViewController? controller;
+  StreamSubscription<Barcode>? _scannedDataSubscription;
 
   @override
   void reassemble() {
@@ -115,7 +116,7 @@ class _ScannerScreenState extends State<ScannerScreen>
   @override
   void didPushNext() {
     _isTopRoute = false;
-    controller?.pauseCamera();
+    _pauseCameraSafely();
     if (_isFlashOn && mounted) {
       setState(() => _isFlashOn = false);
     }
@@ -124,13 +125,13 @@ class _ScannerScreenState extends State<ScannerScreen>
   @override
   void didPopNext() {
     _isTopRoute = true;
-    controller?.resumeCamera();
+    _resumeCameraSafely();
   }
 
   @override
   void didPop() {
     _isTopRoute = false;
-    controller?.pauseCamera();
+    _pauseCameraSafely();
     if (_isFlashOn && mounted) {
       setState(() => _isFlashOn = false);
     }
@@ -143,6 +144,7 @@ class _ScannerScreenState extends State<ScannerScreen>
     }
     // The QR controller self-disposes when the QRView is unmounted; disposing
     // it here as well is deprecated.
+    _scannedDataSubscription?.cancel();
     _animationController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     // Restore default app orientations
@@ -154,13 +156,17 @@ class _ScannerScreenState extends State<ScannerScreen>
   }
 
   void _onQRViewCreated(QRViewController controller) {
+    // A recreated QRView hands us a new controller; drop the previous
+    // subscription first so the old stream does not keep firing into the
+    // replaced controller.
+    _scannedDataSubscription?.cancel();
     this.controller = controller;
     controller.getFlashStatus().then((status) {
       if (mounted && status != null) {
         setState(() => _isFlashOn = status);
       }
     }).catchError((_) {});
-    controller.scannedDataStream.listen((scanData) {
+    _scannedDataSubscription = controller.scannedDataStream.listen((scanData) {
       if (scanData.code != null && !_isDone) {
         developer
             .log('Barcode detected: ${scanData.code} (${scanData.format})');
@@ -197,14 +203,32 @@ class _ScannerScreenState extends State<ScannerScreen>
       // Re-check permission if returning from settings or another app
       _checkPermission();
       if (_isTopRoute) {
-        controller?.resumeCamera();
+        _resumeCameraSafely();
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
-      controller?.pauseCamera();
+      _pauseCameraSafely();
       if (_isFlashOn && mounted) {
         setState(() => _isFlashOn = false);
       }
+    }
+  }
+
+  /// The underlying platform channel throws if the view is not yet (or no
+  /// longer) attached — same reasoning as the try/catch in _toggleFlash.
+  Future<void> _pauseCameraSafely() async {
+    try {
+      await controller?.pauseCamera();
+    } catch (e) {
+      debugPrint('[ScannerScreen] pauseCamera error: $e');
+    }
+  }
+
+  Future<void> _resumeCameraSafely() async {
+    try {
+      await controller?.resumeCamera();
+    } catch (e) {
+      debugPrint('[ScannerScreen] resumeCamera error: $e');
     }
   }
 

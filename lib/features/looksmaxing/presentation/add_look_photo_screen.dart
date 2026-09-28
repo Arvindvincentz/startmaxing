@@ -41,6 +41,8 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
   String? _cameraErrorMessage;
   bool _isStreaming = false;
   bool _isCapturing = false;
+  bool _isProcessingFaceFrame = false;
+  int _lastFaceFrameMs = 0;
 
   // --- Real-time ML Kit Face Detector ---
   LiveFaceDetectorService? _faceDetector;
@@ -119,13 +121,18 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_cameraController == null || !_cameraController!.value.isInitialized) {
-      return;
-    }
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      if (_cameraController == null || !_cameraController!.value.isInitialized) {
+        return;
+      }
       _stopImageStreamSafe();
       _cameraController?.dispose();
+      // Null the field so _startCameraController can never touch (or
+      // double-dispose) this disposed instance again.
+      _cameraController = null;
     } else if (state == AppLifecycleState.resumed) {
+      // The controller was nulled while backgrounded, so unconditionally
+      // re-init here; _startCameraController handles the null field.
       _initCamera();
     }
   }
@@ -134,6 +141,7 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
   // Camera Setup & Stream Management
   // ---------------------------------------------------------------------------
   Future<void> _initCamera() async {
+    if (!mounted) return;
     setState(() {
       _isCameraInitializing = true;
       _cameraErrorMessage = null;
@@ -180,7 +188,10 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
 
   Future<void> _startCameraController(CameraDescription description) async {
     await _stopImageStreamSafe();
-    await _cameraController?.dispose();
+    if (_cameraController != null) {
+      await _cameraController!.dispose();
+      _cameraController = null;
+    }
 
     final controller = CameraController(
       description,
@@ -253,21 +264,39 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
       return;
     }
 
-    final camera = _availableCameras[_selectedCameraIndex];
-    final result = await _faceDetector?.processImage(image, camera);
-
-    if (!mounted || result == null) return;
-
-    setState(() {
-      _latestTracking = result;
-    });
-
-    if (!result.isFaceDetected) {
-      _resetHoldStill();
+    // 135ms frame decimator (~7.4 FPS) prevents ML Kit call pileups, mirroring
+    // the gate ScanHubScreen uses for its live face stream.
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _lastFaceFrameMs < 135) {
       return;
     }
+    if (_isProcessingFaceFrame) {
+      return;
+    }
+    _isProcessingFaceFrame = true;
+    _lastFaceFrameMs = nowMs;
 
-    _evaluatePoseForCurrentPhase(result);
+    try {
+      final camera = _availableCameras[_selectedCameraIndex];
+      final result = await _faceDetector?.processImage(image, camera);
+
+      if (!mounted || result == null) return;
+
+      setState(() {
+        _latestTracking = result;
+      });
+
+      if (!result.isFaceDetected) {
+        _resetHoldStill();
+        return;
+      }
+
+      _evaluatePoseForCurrentPhase(result);
+    } catch (e) {
+      debugPrint("[AddLookPhotoScreen] Frame processing error: $e");
+    } finally {
+      _isProcessingFaceFrame = false;
+    }
   }
 
   void _evaluatePoseForCurrentPhase(FaceTrackingResult tracking) {
@@ -713,9 +742,17 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
       );
 
       if (mounted) Navigator.of(context).pop(true);
-    } catch (e) {
+    } on FaceNotDetectedException catch (e) {
       if (mounted) {
-        _handleNoFaceDetected(e.toString());
+        _handleNoFaceDetected(e.message);
+      }
+    } catch (e) {
+      debugPrint("[AddLookPhotoScreen] Local evaluation failed: $e");
+      // Reset the capture state machine — it is parked in `uploading` here,
+      // and a barrier-dismissible dialog alone would strand the screen.
+      _resetScan();
+      if (mounted) {
+        _handleNoFaceDetected('Analysis failed: $e');
       }
     }
   }

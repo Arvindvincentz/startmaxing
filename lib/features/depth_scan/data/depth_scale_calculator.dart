@@ -44,6 +44,12 @@ class DepthScaleCalculator {
   /// Minimum ratio of valid samples required across the frame.
   static const double minValidRatio = 0.5;
 
+  /// Upper bound (in metres) for a usable depth reading.
+  ///
+  /// Shared with the renderer so the picture's legend and these facts can
+  /// never disagree about which pixels count as measured.
+  static const double maxValidDepthMeters = 5.0;
+
   /// Calculates [DepthScaleFacts] from a Float32 depth buffer and camera intrinsics.
   ///
   /// [depthBuffer] is Float32 values in meters (little-endian).
@@ -86,7 +92,7 @@ class DepthScaleCalculator {
         if (index >= depthBuffer.length) continue;
         final val = depthBuffer[index];
 
-        if (val.isFinite && !val.isNaN && val > 0.05 && val < 5.0) {
+        if (val.isFinite && !val.isNaN && val > 0.05 && val < maxValidDepthMeters) {
           validAll.add(val);
           if (x >= startX && x <= endX && y >= startY && y <= endY) {
             validCenter.add(val);

@@ -120,6 +120,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
   LiveFaceDetectorService? _liveFaceDetector;
   GeminiVerificationPhase _geminiFacePhase = GeminiVerificationPhase.ready;
   bool _isFaceCapturing = false;
+  bool _isFaceAnalysisRunning = false;
   bool _isFaceTargetReached = false;
   bool _isFaceHoldingStill = false;
   bool _isFaceStepVerified = false;
@@ -161,6 +162,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
   bool _isRouteObserverAttached = false;
   bool _isTopRoute = true;
   bool _isCameraSuspended = false;
+  bool _isCameraTearingDown = false;
 
   // History State
   List<_FoodScanItem> _foodScans = [];
@@ -192,7 +194,9 @@ class _ScanHubScreenState extends State<ScanHubScreen>
     super.initState();
     _selectedTab = widget.initialTab;
     WidgetsBinding.instance.addObserver(this);
-    LookPhotoService.instance.init();
+    // _loadEntries notifies listeners when it settles, so the viewfinder and
+    // face tray rebuild off that instead of blocking initState here.
+    unawaited(LookPhotoService.instance.init());
     _yawSweepController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3200),
@@ -263,7 +267,9 @@ class _ScanHubScreenState extends State<ScanHubScreen>
   void deactivate() {
     _faceHoldStillTicker?.cancel();
     _isProcessingFaceFrame = false;
-    unawaited(_stopImageStreamSafe());
+    if (!_isCameraTearingDown) {
+      unawaited(_stopImageStreamSafe());
+    }
     super.deactivate();
   }
 
@@ -334,6 +340,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
       final old = _cameraController;
       _cameraController = null;
       _isCameraInitialized = false;
+      old?.removeListener(_handleCameraValueChanged);
       try {
         await old?.dispose();
       } catch (e) {
@@ -400,6 +407,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
         final old = _cameraController;
         _cameraController = null;
         _isCameraInitialized = false;
+        old?.removeListener(_handleCameraValueChanged);
         try {
           await old?.dispose();
         } catch (e) {
@@ -415,7 +423,11 @@ class _ScanHubScreenState extends State<ScanHubScreen>
       );
 
       await controller.initialize();
-      if (!mounted) {
+      if (!mounted ||
+          _isCameraSuspended ||
+          !_isTopRoute ||
+          !widget.isActive) {
+        _isCameraInitializing = false;
         await controller.dispose();
         return;
       }
@@ -424,6 +436,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
       _currentCameraDesc = selectedCam;
       _isCameraInitialized = true;
       _isFlashOn = false;
+      controller.addListener(_handleCameraValueChanged);
 
       if (_selectedTab == ScanTabMode.face) {
         _liveFaceDetector ??= LiveFaceDetectorService();
@@ -539,7 +552,16 @@ class _ScanHubScreenState extends State<ScanHubScreen>
     }
   }
 
+  // Controller notifications are low-rate value changes; the rebuild is what
+  // lets the viewfinder render the error branch when the camera dies.
+  void _handleCameraValueChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   Future<void> _disposeCamera() async {
+    _isCameraTearingDown = true;
     _faceHoldStillTicker?.cancel();
     _isProcessingFaceFrame = false;
     await _stopImageStreamSafe();
@@ -547,6 +569,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
       final old = _cameraController;
       _cameraController = null;
       _isCameraInitialized = false;
+      old?.removeListener(_handleCameraValueChanged);
       try {
         await old?.dispose();
       } catch (e) {
@@ -956,9 +979,11 @@ class _ScanHubScreenState extends State<ScanHubScreen>
         final elapsed = DateTime.now().difference(_faceHoldStartTime!).inMilliseconds;
         final progress = (elapsed / targetDurationMs).clamp(0.0, 1.0);
 
-        setState(() {
-          _faceHoldStillProgress = progress;
-        });
+        if ((progress - _faceHoldStillProgress).abs() > 0.01) {
+          setState(() {
+            _faceHoldStillProgress = progress;
+          });
+        }
 
         if (elapsed >= targetDurationMs) {
           timer.cancel();
@@ -1006,7 +1031,21 @@ class _ScanHubScreenState extends State<ScanHubScreen>
 
     try {
       await _stopImageStreamSafe();
-      final photo = await _cameraController!.takePicture();
+      // The controller can be suspended (null) by lifecycle/route changes while
+      // the stream stop above awaits; never force-unwrap it after that wait.
+      final controller = _cameraController;
+      if (controller == null) {
+        if (mounted) {
+          setState(() {
+            _isCapturing = false;
+            _isFaceCapturing = false;
+            _isFaceStepVerified = false;
+            _faceHoldStillProgress = 0.0;
+          });
+        }
+        return;
+      }
+      final photo = await controller.takePicture();
       final file = File(photo.path);
 
       if (!mounted) return;
@@ -1113,6 +1152,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
   }
 
   Future<void> _executeFace3dScanAnalysis() async {
+    _isFaceAnalysisRunning = true;
     await _stopImageStreamSafe();
     setState(() {
       _geminiFacePhase = GeminiVerificationPhase.uploading;
@@ -1216,6 +1256,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
       failureMessage = 'The face scan could not be completed. Please try again.';
     } finally {
       _resetFaceVerification();
+      _isFaceAnalysisRunning = false;
       if (mounted && _selectedTab == ScanTabMode.face) {
         await _startFaceImageStream();
       }
@@ -1275,7 +1316,9 @@ class _ScanHubScreenState extends State<ScanHubScreen>
       if (item != null && mounted && _detectedBarcode == code) {
         setState(() => _detectedProduct = item);
       }
-    } catch (_) {}
+    } on Exception catch (e) {
+      debugPrint("[ScanHubScreen] Barcode lookup failed for $code: $e");
+    }
   }
 
   Future<void> _openBarcodeScanner() async {
@@ -1377,6 +1420,19 @@ class _ScanHubScreenState extends State<ScanHubScreen>
               ..where((t) => t.mealEntryId.equals(meal.id)))
             .get();
 
+        // One concurrent lookup per distinct barcode instead of a serial await
+        // behind every log row; rows without a barcode simply carry no product.
+        final barcodes = logs
+            .map((log) => (log.legacyBarcode ?? '').trim())
+            .where((code) => code.isNotEmpty)
+            .toSet();
+        final productsByBarcode = Map<String, FoodItem?>.fromIterables(
+          barcodes,
+          await Future.wait(barcodes.map(
+            (code) => ProductLocalDataSource.instance.getProductByBarcode(code),
+          )),
+        );
+
         int totalKcal = 0;
         double totalP = 0;
         double totalC = 0;
@@ -1384,14 +1440,14 @@ class _ScanHubScreenState extends State<ScanHubScreen>
         final trackedItems = <TrackedFoodItem>[];
 
         for (final log in logs) {
-          final barcode = log.legacyBarcode ?? '';
+          final barcode = (log.legacyBarcode ?? '').trim();
           final foodItem =
-              await ProductLocalDataSource.instance.getProductByBarcode(barcode);
+              barcode.isEmpty ? null : productsByBarcode[barcode];
           final entry = FoodEntry(
             id: log.localId,
             barcode: barcode,
             timestamp: log.consumedAt,
-            quantityInGrams: log.amount.toInt(),
+            quantityInGrams: log.amount.round(),
             mealType: log.mealType,
             updatedAt: log.updatedAt,
             archiveLocalId: log.archiveLocalId,
@@ -1433,24 +1489,25 @@ class _ScanHubScreenState extends State<ScanHubScreen>
     final code = _detectedBarcode;
     if (code == null || _isLoggingBarcode) return;
 
-    final product = _detectedProduct ??
-        await ProductLocalDataSource.instance.getProductByBarcode(code);
-    if (!mounted) return;
-
-    if (product == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Barcode not found: $code'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
-    setState(() => _isLoggingBarcode = true);
-    await _suspendCamera();
-    if (!mounted) return;
     try {
+      final product = _detectedProduct ??
+          await ProductLocalDataSource.instance.getProductByBarcode(code);
+      if (!mounted) return;
+
+      if (product == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Barcode not found: $code'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+
+      setState(() => _isLoggingBarcode = true);
+      await _suspendCamera();
+      if (!mounted) return;
+
       final logged = await logFoodItemWithQuantity(
         context,
         product,
@@ -1464,6 +1521,16 @@ class _ScanHubScreenState extends State<ScanHubScreen>
           _detectedProduct = null;
         });
         _loadFoodScans();
+      }
+    } catch (e) {
+      debugPrint("[ScanHubScreen] Failed to log barcode $code: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not log barcode: $e'),
+            backgroundColor: Colors.red.shade900,
+          ),
+        );
       }
     } finally {
       if (mounted) {
@@ -1504,11 +1571,17 @@ class _ScanHubScreenState extends State<ScanHubScreen>
               frontImage: imageFile,
             );
             if (!mounted) return;
+            final overallRaw = result['overallScore'];
+            if (overallRaw is! num) {
+              throw const ScanUnavailableException(
+                'The scan finished without a score. Please try again.',
+              );
+            }
             await Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => LookReviewScreen(
                   imageFile: imageFile,
-                  overallScore: (result['overallScore'] as num).toDouble(),
+                  overallScore: overallRaw.toDouble(),
                   symmetryScore: (result['symmetryScore'] as num?)?.toDouble(),
                   skinClarityScore:
                       (result['skinClarityScore'] as num?)?.toDouble(),
@@ -1551,6 +1624,58 @@ class _ScanHubScreenState extends State<ScanHubScreen>
                 ),
               );
             }
+          } on AiKeyMissingException catch (e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Row(
+                    children: [
+                      const Icon(LucideIcons.key_round, color: Colors.redAccent, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          e.message,
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                  backgroundColor: const Color(0xFF1C1C1E),
+                  behavior: SnackBarBehavior.floating,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.3)),
+                  ),
+                  duration: const Duration(seconds: 4),
+                ),
+              );
+            }
+          } on ScanUnavailableException catch (e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Row(
+                    children: [
+                      const Icon(LucideIcons.scan_face, color: Colors.redAccent, size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          e.message,
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                  backgroundColor: const Color(0xFF1C1C1E),
+                  behavior: SnackBarBehavior.floating,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.3)),
+                  ),
+                  duration: const Duration(seconds: 4),
+                ),
+              );
+            }
           } catch (e) {
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
@@ -1563,6 +1688,16 @@ class _ScanHubScreenState extends State<ScanHubScreen>
           }
         }
       }
+    } catch (e) {
+      debugPrint("[ScanHubScreen] Gallery pick failed: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not pick from gallery: $e'),
+            backgroundColor: Colors.red.shade900,
+          ),
+        );
+      }
     } finally {
       if (mounted && widget.isActive && _isTopRoute) {
         unawaited(_resumeCamera());
@@ -1574,7 +1709,9 @@ class _ScanHubScreenState extends State<ScanHubScreen>
     HapticFeedbackService.mediumImpact();
 
     if (_selectedTab == ScanTabMode.face) {
-      if (_isFaceCapturing) return;
+      // While the 3D analysis/upload runs the state machine must not be
+      // re-entered; the shutter is disabled visually for the same window.
+      if (_isFaceCapturing || _isFaceAnalysisRunning) return;
       if (_faceScanMode == FaceScanCaptureMode.full180) {
         if (_geminiFacePhase == GeminiVerificationPhase.returnCenterFromRight) {
           await _handleFaceReCenterFromRightComplete();
@@ -1607,13 +1744,18 @@ class _ScanHubScreenState extends State<ScanHubScreen>
         return;
       }
     }
+    if (!mounted) return;
 
     if (_isCapturing || _cameraController == null || !_isCameraInitialized) return;
     setState(() => _isCapturing = true);
 
     try {
       await _stopImageStreamSafe();
-      final XFile photo = await _cameraController!.takePicture();
+      // The controller can be suspended (null) while the stream stop above
+      // awaits; never force-unwrap it after that wait.
+      final controller = _cameraController;
+      if (controller == null) return;
+      final XFile photo = await controller.takePicture();
       final file = File(photo.path);
       if (mounted) {
         setState(() {
@@ -1797,60 +1939,68 @@ class _ScanHubScreenState extends State<ScanHubScreen>
     final isExpanded = _selectedTab == ScanTabMode.meal
         ? _isMealViewAllExpanded
         : _isFaceViewAllExpanded;
-    final hasEntries = _selectedTab == ScanTabMode.meal
-        ? _foodScans.isNotEmpty
-        : LookPhotoService.instance.allEntries.isNotEmpty;
-    final nonCameraBudget = isExpanded
-        ? (hasEntries ? 320.0 : 154.0)
-        : (hasEntries ? 154.0 : 60.0);
-    final availableHeight = screenHeight - topPadding - bottomPadding - nonCameraBudget;
-    final viewfinderHeight = availableHeight.clamp(280.0, screenHeight);
+    // The face branch reads the scan history service directly, so it must
+    // rebuild when that service changes or the height goes stale.
+    return ListenableBuilder(
+      listenable: LookPhotoService.instance,
+      builder: (context, _) {
+        final hasEntries = _selectedTab == ScanTabMode.meal
+            ? _foodScans.isNotEmpty
+            : LookPhotoService.instance.allEntries.isNotEmpty;
+        final nonCameraBudget = isExpanded
+            ? (hasEntries ? 320.0 : 154.0)
+            : (hasEntries ? 154.0 : 60.0);
+        final availableHeight =
+            screenHeight - topPadding - bottomPadding - nonCameraBudget;
+        final viewfinderHeight = availableHeight.clamp(280.0, screenHeight);
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
-      height: viewfinderHeight,
-      decoration: BoxDecoration(
-        color: Colors.black,
-        borderRadius: BorderRadius.circular(32),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.12)
-              : Colors.black.withValues(alpha: 0.10),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(31.5),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (!_cameraPermission.isGranted)
-              _buildCameraFallback(isDark)
-            else if (!_isCameraInitialized || _cameraController == null)
-              _buildCameraLoading(isDark)
-            else
-              _buildLiveCameraFeed(isDark),
-
-            // Barcode Detection Pill (Meal Mode)
-            if (_selectedTab == ScanTabMode.meal &&
-                _detectedBarcode != null)
-              Positioned(
-                bottom: 12,
-                left: 12,
-                right: 12,
-                child: _buildBarcodeDetectedBanner(isDark),
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+          height: viewfinderHeight,
+          decoration: BoxDecoration(
+            color: Colors.black,
+            borderRadius: BorderRadius.circular(32),
+            border: Border.all(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.12)
+                  : Colors.black.withValues(alpha: 0.10),
+              width: 1.2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
               ),
-          ],
-        ),
-      ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(31.5),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (!_cameraPermission.isGranted)
+                  _buildCameraFallback(isDark)
+                else if (!_isCameraInitialized || _cameraController == null)
+                  _buildCameraLoading(isDark)
+                else
+                  _buildLiveCameraFeed(isDark),
+
+                // Barcode Detection Pill (Meal Mode)
+                if (_selectedTab == ScanTabMode.meal &&
+                    _detectedBarcode != null)
+                  Positioned(
+                    bottom: 12,
+                    left: 12,
+                    right: 12,
+                    child: _buildBarcodeDetectedBanner(isDark),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1883,13 +2033,27 @@ class _ScanHubScreenState extends State<ScanHubScreen>
   }
 
   Widget _buildLiveCameraFeed(bool isDark) {
-    if (_cameraController == null || !_cameraController!.value.isInitialized) {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) {
       return _buildCameraLoading(isDark);
+    }
+
+    if (controller.value.hasError) {
+      return Container(
+        color: Colors.black,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Text(
+          controller.value.errorDescription ?? 'The camera has stopped. Please retry.',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white60, fontSize: 12),
+        ),
+      );
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final previewSize = _cameraController!.value.previewSize;
+        final previewSize = controller.value.previewSize;
         if (previewSize == null) return _buildCameraLoading(isDark);
 
         final previewAspectRatio = previewSize.width / previewSize.height;
@@ -1902,7 +2066,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
           child: OverflowBox(
             maxWidth: constraints.maxWidth * scale,
             maxHeight: constraints.maxHeight * scale,
-            child: CameraPreview(_cameraController!),
+            child: CameraPreview(controller),
           ),
         );
 
@@ -2409,7 +2573,9 @@ class _ScanHubScreenState extends State<ScanHubScreen>
 
         // Center Shutter Button (64px diameter)
         GestureDetector(
-          onTap: _takeShutterPhoto,
+          onTap: (_isFaceCapturing || _isFaceAnalysisRunning)
+              ? null
+              : _takeShutterPhoto,
           child: Semantics(
             button: true,
             label: is180Mode
@@ -2443,7 +2609,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
                   child: Container(
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: _isFaceCapturing
+                      color: (_isFaceCapturing || _isFaceAnalysisRunning)
                           ? Colors.white24
                           : (isDark ? Colors.white : DesignConstants.summaryCardDarkMode),
                     ),
@@ -2451,7 +2617,7 @@ class _ScanHubScreenState extends State<ScanHubScreen>
                       child: Icon(
                         LucideIcons.scan_face,
                         size: 26,
-                        color: _isFaceCapturing
+                        color: (_isFaceCapturing || _isFaceAnalysisRunning)
                             ? Colors.white70
                             : (isDark ? Colors.black87 : Colors.white),
                       ),

@@ -171,7 +171,7 @@ class DepthScanChannel implements IDepthScanService {
       if (res == null) return null;
 
       final imagePath = res['imagePath'] as String?;
-      if (imagePath == null || !File(imagePath).existsSync()) return null;
+      if (imagePath == null || !await File(imagePath).exists()) return null;
 
       final imageFile = File(imagePath);
       // The platform codec hands nested maps back as Map<Object?, Object?>, so
@@ -222,12 +222,19 @@ class DepthScanChannel implements IDepthScanService {
           intrinsics != null &&
           width > 0 &&
           height > 0) {
+        // Scale off the real photo dimensions; the calculator's hardcoded
+        // 1920x1440 defaults only apply when the platform omits them.
+        final imageWidthPx = (photoMap?['pixelWidth'] as num?)?.toInt() ?? 1920;
+        final imageHeightPx =
+            (photoMap?['pixelHeight'] as num?)?.toInt() ?? 1440;
         scaleFacts = DepthScaleCalculator.calculate(
           depthBuffer: depthBuffer,
           width: width,
           height: height,
           intrinsics: intrinsics,
           accuracy: accuracy,
+          imageWidthPx: imageWidthPx,
+          imageHeightPx: imageHeightPx,
         );
         _logScaleOrientation(
           depthWidth: width,

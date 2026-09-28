@@ -130,7 +130,7 @@ class Face3dScanService {
     }
 
     if (response.statusCode == 200) {
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final data = _decodeJsonObject(response.body);
       final scanId = data["scan_id"] as String?;
       if (scanId == null || scanId.isEmpty) {
         throw const ScanUnavailableException(
@@ -146,6 +146,22 @@ class Face3dScanService {
       response.statusCode >= 500
           ? 'The scan service is unavailable right now. Please try again shortly.'
           : 'The scan service rejected the capture (${response.statusCode}). Please try again.',
+    );
+  }
+
+  /// Decodes a JSON object body, or raises [ScanUnavailableException] when the
+  /// server answered 200 with something that does not parse as a JSON object.
+  Map<String, dynamic> _decodeJsonObject(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+    } catch (e) {
+      debugPrint("[Face3dScanService] Could not decode response body: $e");
+    }
+    throw const ScanUnavailableException(
+      'The scan service returned an unreadable response. Please try again.',
     );
   }
 
@@ -166,7 +182,21 @@ class Face3dScanService {
       await Future.delayed(const Duration(milliseconds: 600));
 
       final pollUri = Uri.parse("$_serverBaseUrl/api/face-scan/$scanId");
-      final res = await http.get(pollUri).timeout(const Duration(seconds: 5));
+      http.Response res;
+      try {
+        res = await http.get(pollUri).timeout(const Duration(seconds: 5));
+      } catch (e) {
+        // A dropped poll is retried on the same budget as a bad status code;
+        // one TimeoutException/SocketException must not abort the whole scan.
+        debugPrint("[Face3dScanService] Poll request failed: $e");
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) {
+          throw const ScanUnavailableException(
+            'The scan service stopped responding. Please try again.',
+          );
+        }
+        continue;
+      }
 
       if (res.statusCode == 404) {
         throw const ScanUnavailableException(
@@ -185,7 +215,7 @@ class Face3dScanService {
       }
       consecutiveFailures = 0;
 
-      final job = jsonDecode(res.body) as Map<String, dynamic>;
+      final job = _decodeJsonObject(res.body);
       final status = job["status"] as String? ?? "unknown";
       final progress = (job["progress"] as num?)?.toInt() ?? 50;
       final msg = job["status_message"] as String? ?? "Processing...";

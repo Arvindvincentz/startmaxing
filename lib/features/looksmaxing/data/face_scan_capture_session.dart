@@ -214,6 +214,10 @@ class FaceScanCaptureSession {
         return reject(FaceFrameRejection.binFull);
       }
       _frames[weakest] = frame;
+      // A replacement is a keep: it must push the minimum-interval clock
+      // forward like the normal keep path does, or the rule is not enforced
+      // once a bin is full.
+      _lastKeptTimestampMs = frame.timestampMs;
       return FaceFrameRejection.kept;
     }
 

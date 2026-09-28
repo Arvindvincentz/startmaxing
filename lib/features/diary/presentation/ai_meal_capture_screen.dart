@@ -105,11 +105,13 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
   final List<File> _images = [];
   final Map<String, DepthCaptureResult> _depthCaptures = {};
   DepthCaptureResult? _lastDepthCapture;
+  bool _isCapturingPhoto = false;
   static const int _maxImages = 4;
   final PhotoPreProcessor _preProcessor = PhotoPreProcessor();
 
   // Analysis state
   bool _isAnalyzing = false;
+  bool _isKeyDialogShowing = false;
   MealAnalysisController? _analysisController;
   Route<void>? _analysisRoute;
   bool _analysisCancelled = false;
@@ -253,7 +255,13 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
       if (_useNativeSession) {
         unawaited(DepthScanChannel.instance.stopSession());
       } else {
-        unawaited(_qrController?.pauseCamera());
+        unawaited(() async {
+          try {
+            await _qrController?.pauseCamera();
+          } catch (e) {
+            debugPrint('[AiMealCapture] pauseCamera error: $e');
+          }
+        }());
       }
     }
   }
@@ -267,7 +275,11 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
     if (_useNativeSession) {
       await DepthScanChannel.instance.stopSession();
     } else {
-      await _qrController?.pauseCamera();
+      try {
+        await _qrController?.pauseCamera();
+      } catch (e) {
+        debugPrint('[AiMealCapture] pauseCamera error: $e');
+      }
     }
   }
 
@@ -293,18 +305,23 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
 
   /// Resumes active camera preview and depth/barcode hardware if the screen is currently active.
   Future<void> _resumeCamera() async {
-    _isCameraSuspended = false;
     if (!mounted ||
         !_cameraPermission.isGranted ||
         !_isTopRoute ||
         _isAnalyzing ||
-        _isDictating) {
+        _isDictating ||
+        _isKeyDialogShowing) {
       return;
     }
+    _isCameraSuspended = false;
     if (_useNativeSession) {
       await DepthScanChannel.instance.startSession();
     } else {
-      await _qrController?.resumeCamera();
+      try {
+        await _qrController?.resumeCamera();
+      } catch (e) {
+        debugPrint('[AiMealCapture] resumeCamera error: $e');
+      }
     }
   }
 
@@ -326,8 +343,9 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
     }
   }
 
-  /// Brings up the unified native session when the device has one, and only
-  /// then subscribes to its barcode stream. Falls back silently to the scanner
+  /// Brings up the unified native session when the device has one, always
+  /// subscribing to its barcode stream so suspend/resume cycles never leave
+  /// the screen without a listener. Falls back silently to the scanner
   /// camera plus image picker everywhere else.
   Future<void> _initCaptureSession() async {
     final capability = await DepthScanChannel.instance.capability();
@@ -337,6 +355,13 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
       _hasLidar = capability.depthSupported;
       _useNativeSession = capability.cameraAvailable;
     });
+
+    // Subscribe before the gating early-returns below: a suspend/resume cycle
+    // that later calls startSession() must always find a live listener, or
+    // resumed barcodes would silently go nowhere.
+    _barcodeSubscription?.cancel();
+    _barcodeSubscription =
+        DepthScanChannel.instance.barcodes.listen(_onBarcodeDetected);
 
     if (!capability.cameraAvailable) return;
     if (_isCameraSuspended || !_isTopRoute || _isAnalyzing || _isDictating) {
@@ -351,10 +376,6 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
       setState(() => _useNativeSession = false);
       return;
     }
-
-    _barcodeSubscription?.cancel();
-    _barcodeSubscription =
-        DepthScanChannel.instance.barcodes.listen(_onBarcodeDetected);
   }
 
   Future<void> _onBarcodeDetected(String code) async {
@@ -373,7 +394,9 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
       if (item != null && mounted && _detectedBarcode == code) {
         setState(() => _detectedProduct = item);
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[AiMealCapture] barcode product lookup failed: $e');
+    }
   }
 
   /// Logs the product behind the recognised code straight from the viewfinder.
@@ -455,7 +478,9 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
       if (mounted && status != null) {
         setState(() => _isFlashOn = status);
       }
-    }).catchError((_) {});
+    }).catchError((e) {
+      debugPrint('[AiMealCapture] getFlashStatus error: $e');
+    });
     controller.scannedDataStream.listen((scanData) async {
       final code = scanData.code;
       if (!_barcodeDetectionEnabled || !mounted) return;
@@ -475,7 +500,9 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
               _detectedProduct = item;
             });
           }
-        } catch (_) {}
+        } catch (e) {
+          debugPrint('[AiMealCapture] barcode product lookup failed: $e');
+        }
       }
     });
   }
@@ -529,7 +556,16 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
 
   Future<void> _takeShutterPhoto() async {
     if (_images.length >= _maxImages) return;
+    if (_isCapturingPhoto) return;
+    _isCapturingPhoto = true;
+    try {
+      await _capturePhoto();
+    } finally {
+      _isCapturingPhoto = false;
+    }
+  }
 
+  Future<void> _capturePhoto() async {
     HapticFeedbackService.instance.selectionFeedback();
 
     // The running session takes the photo — including on devices without
@@ -614,6 +650,13 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
     _depthCaptures.remove(file.path);
     _preProcessor.cancelAndRemove(file);
     setState(() => _images.removeAt(index));
+    // Never let analysis read depth facts of a photo that no longer exists:
+    // fall back to the depth capture of the last remaining image (null when
+    // it has none or there are none left).
+    if (_lastDepthCapture?.imageFile.path == file.path) {
+      _lastDepthCapture =
+          _images.isEmpty ? null : _depthCaptures[_images.last.path];
+    }
   }
 
   bool get _hasInput =>
@@ -835,7 +878,10 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
       ));
       _dismissAnalysisScreen();
       if (!mounted) return;
-      _showKeyMissingDialog();
+      // Awaited so the dialog's own suspend completes before this method's
+      // finally runs its resume — otherwise the resume raced the suspend and
+      // the camera came back up behind the open dialog.
+      await _showKeyMissingDialog();
     } on AiServiceException catch (e) {
       stopwatch.stop();
       final latencyBucket =
@@ -920,51 +966,61 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
     );
   }
 
-  void _showKeyMissingDialog() async {
+  Future<void> _showKeyMissingDialog() async {
     final l10n = AppLocalizations.of(context)!;
+    // Kept up across the whole dialog so a concurrent _resumeCamera (e.g. from
+    // _analyze's finally) cannot bring the camera back behind the dialog.
+    _isKeyDialogShowing = true;
     await _suspendCamera();
-    if (!mounted) return;
-    await showGlassBottomMenu<void>(
-      context: context,
-      title: l10n.aiValidationApiKeyRequiredTitle,
-      contentBuilder: (ctx, close) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            l10n.aiErrorNoKey,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: DesignConstants.spacingM),
-          Row(
-            children: [
-              Expanded(
-                child: AppButton.secondary(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  label: l10n.cancel,
-                  tooltip: l10n.cancel,
+    if (!mounted) {
+      _isKeyDialogShowing = false;
+      return;
+    }
+    try {
+      await showGlassBottomMenu<void>(
+        context: context,
+        title: l10n.aiValidationApiKeyRequiredTitle,
+        contentBuilder: (ctx, close) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              l10n.aiErrorNoKey,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: DesignConstants.spacingM),
+            Row(
+              children: [
+                Expanded(
+                  child: AppButton.secondary(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    label: l10n.cancel,
+                    tooltip: l10n.cancel,
+                  ),
                 ),
-              ),
-              const SizedBox(width: DesignConstants.spacingM),
-              Expanded(
-                child: AppButton.primary(
-                  onPressed: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                          builder: (_) => const AiSettingsScreen()),
-                    );
-                  },
-                  label: l10n.aiSettingsTitle,
-                  tooltip: l10n.aiSettingsTitle,
+                const SizedBox(width: DesignConstants.spacingM),
+                Expanded(
+                  child: AppButton.primary(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                            builder: (_) => const AiSettingsScreen()),
+                      );
+                    },
+                    label: l10n.aiSettingsTitle,
+                    tooltip: l10n.aiSettingsTitle,
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-    if (mounted && _isTopRoute && !_isAnalyzing && !_isDictating) {
-      unawaited(_resumeCamera());
+              ],
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _isKeyDialogShowing = false;
+      if (mounted && _isTopRoute && !_isAnalyzing && !_isDictating) {
+        unawaited(_resumeCamera());
+      }
     }
   }
 
@@ -1684,8 +1740,9 @@ class _AiMealCaptureScreenState extends State<AiMealCaptureScreen>
 
   Widget _buildBarcodeBanner(AppLocalizations l10n, Color primaryAccent) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final label = _detectedProduct?.name ??
-        l10n.aiCaptureBarcodeFallback(_detectedBarcode!);
+    final code = _detectedBarcode ?? '';
+    final label =
+        _detectedProduct?.name ?? l10n.aiCaptureBarcodeFallback(code);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: DesignConstants.spacingM),

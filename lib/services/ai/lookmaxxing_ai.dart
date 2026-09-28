@@ -151,17 +151,22 @@ class LookMaxxingAIService implements LookMaxxingAI {
     } on FaceNotDetectedException {
       // Re-throw immediately: NEVER fabricate fake scores when no face is detected!
       rethrow;
+    } on AiKeyMissingException {
+      // Re-throw: the capture screens key their "configure a key" dialog off
+      // this, and a silent on-device fallback would hide a missing key forever.
+      rethrow;
     } catch (e) {
       debugPrint(
           '[LookMaxxingAIService] BYOK provider error: $e. Falling back to on-device engine.');
       onProgress?.call('local_fallback', 70, 'Running on-device neural fallback...');
-      final fallbackResult =
-          await LookMaxxingOnDeviceEngine.instance.analyzeFace(
+          final fallbackResult =
+              await LookMaxxingOnDeviceEngine.instance.analyzeFace(
         frontImage: frontImage,
         slightLeftImage: slightLeftImage,
         leftProfileImage: leftProfileImage,
         slightRightImage: slightRightImage,
         rightProfileImage: rightProfileImage,
+        meshScan: meshScan,
       );
       onProgress?.call('complete', 100, 'Biometric evaluation complete.');
       return fallbackResult;

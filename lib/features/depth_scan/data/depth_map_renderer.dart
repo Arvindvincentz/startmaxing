@@ -3,6 +3,8 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'depth_scale_calculator.dart';
+
 /// A rendered depth map together with the scale it was drawn at.
 class DepthBandRender {
   final Uint8List rgba;
@@ -142,7 +144,10 @@ class DepthMapRenderer {
   static const List<int> invalidPixelRgb = [140, 140, 140]; // Neutral Gray
 
   static bool _isUsable(double v) =>
-      v.isFinite && !v.isNaN && v > 0.05 && v < 6.0;
+      v.isFinite &&
+      !v.isNaN &&
+      v > 0.05 &&
+      v < DepthScaleCalculator.maxValidDepthMeters;
 
   /// The span the frame's own readings occupy, clipped at both ends.
   static ({double minCm, double maxCm})? _autoRange(Float32List depthBuffer) {
@@ -284,15 +289,26 @@ class DepthMapRenderer {
       useViridis: useViridis,
     );
 
-    final descriptor = ui.ImageDescriptor.raw(
-      await ui.ImmutableBuffer.fromUint8List(render.rgba),
-      width: width,
-      height: height,
-      pixelFormat: ui.PixelFormat.rgba8888,
-    );
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      buffer = await ui.ImmutableBuffer.fromUint8List(render.rgba);
+      descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: width,
+        height: height,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
 
-    final codec = await descriptor.instantiateCodec();
-    final frame = await codec.getNextFrame();
-    return (image: frame.image, render: render);
+      codec = await descriptor.instantiateCodec();
+      final frame = await codec.getNextFrame();
+      // Only the intermediates are disposed; the frame's image stays alive.
+      return (image: frame.image, render: render);
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
+    }
   }
 }

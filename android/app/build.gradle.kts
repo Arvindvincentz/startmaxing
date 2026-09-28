@@ -32,7 +32,9 @@ plugins {
 android {
     namespace = "com.startmaxing.app"
     compileSdk = 36
-    ndkVersion = "28.2.13676358"
+    // Aligned with the mediapipe_face_mesh plugin's pinned NDK so CI installs
+    // a single NDK instead of two (~4 GB each) and exhausts the runner disk.
+    ndkVersion = "26.3.11579264"
 
     defaultConfig {
         applicationId = "com.startmaxing.app"
