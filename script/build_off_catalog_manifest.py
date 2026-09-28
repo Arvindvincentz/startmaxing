@@ -4,22 +4,35 @@ import json
 import math
 import os
 import sys
+from pathlib import Path
 from typing import Any, Dict
 
 SOURCE_ID = "off_food_catalog"
 
 
+def safe_output_path(raw: str) -> str:
+    base = os.path.abspath(os.getcwd())
+    out_path = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, out_path]) != base:
+        raise ValueError(f"Output path escapes working directory: {raw}")
+    if os.path.isdir(out_path):
+        raise ValueError(f"Output path is a directory: {raw}")
+    return out_path
+
+
 def sha256_file(path: str) -> str:
+    # Reject any explicit .. traversal in the raw path before touching disk.
+    if ".." in Path(os.path.expanduser(path)).parts:
+        raise ValueError(f"Path must not contain '..': {path}")
     digest = hashlib.sha256()
-    with open(path, "rb") as file:
+    with Path(os.path.abspath(os.path.expanduser(path))).open("rb") as file:
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
 
 def read_json(path: str) -> Dict[str, Any]:
-    with open(path, "r", encoding="utf-8") as file:
-        payload = json.load(file)
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError(f"JSON payload must be an object: {path}")
     return payload
@@ -39,6 +52,7 @@ def main() -> int:
     generated_db_path = os.environ["GENERATED_DB_PATH"]
     release_base = os.environ["RELEASE_DOWNLOAD_BASE"]
     country_code = os.environ["COUNTRY_CODE"].strip().lower()
+    manifest_path = safe_output_path(manifest_path)
 
     build_report = read_json(build_path)
 
@@ -108,8 +122,9 @@ def main() -> int:
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
-    with open(manifest_path, "w", encoding="utf-8") as file:
-        json.dump(manifest, file, indent=2, ensure_ascii=False)
+    Path(manifest_path).write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
     return 0
 

@@ -11,6 +11,7 @@ import os
 import shutil
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, BackgroundTasks
@@ -242,10 +243,24 @@ async def create_face_scan(
     saved_count = 0
     for filename, upload_file in frames.items():
         if upload_file is not None:
-            dest = os.path.join(job_dir, filename)
-            with open(dest, "wb") as f:
-                content = await upload_file.read()
-                f.write(content)
+            dest = os.path.abspath(os.path.join(job_dir, filename))
+            # Containment guard: every frame must land inside STORAGE_ROOT.
+            # Legitimate requests always satisfy this; anything escaping it is
+            # rejected instead of being written outside the storage directory.
+            if os.path.commonpath([STORAGE_ROOT, dest]) != STORAGE_ROOT:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid frame storage path.",
+                )
+            if os.path.isdir(dest):
+                shutil.rmtree(job_dir, ignore_errors=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid frame storage path.",
+                )
+            content = await upload_file.read()
+            Path(dest).write_bytes(content)
             saved_count += 1
 
     if saved_count == 0:

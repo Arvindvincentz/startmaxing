@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 REQUIRED_TABLES = ("exercises", "metadata")
@@ -157,24 +158,23 @@ def load_catalog(db_path: str) -> Dict[str, Any]:
         cursor.execute("SELECT key, value FROM metadata")
         metadata = {row["key"]: row["value"] for row in cursor.fetchall()}
 
-        select_columns = ["id"] + compare_fields
         if has_translations_table:
-            base_columns = [c for c in select_columns if c not in ("name_de", "name_en", "description_de", "description_en")]
-            select_list = [f"e.{c}" for c in base_columns]
-            select_list.append("de.name AS name_de")
-            select_list.append("de.description AS description_de")
-            select_list.append("en.name AS name_en")
-            select_list.append("en.description AS description_en")
-            query = f"""
-                SELECT {', '.join(select_list)}
+            # Literal joined query: e.* carries the base columns, the aliased
+            # translation columns are fixed, so no SQL is assembled at runtime.
+            cursor.execute(
+                """
+                SELECT e.*,
+                       de.name AS name_de,
+                       de.description AS description_de,
+                       en.name AS name_en,
+                       en.description AS description_en
                 FROM exercises e
                 LEFT JOIN exercise_translations de ON e.id = de.exercise_id AND de.language_code = 'de'
                 LEFT JOIN exercise_translations en ON e.id = en.exercise_id AND en.language_code = 'en'
-            """
-            cursor.execute(query)
+                """
+            )
         else:
-            column_sql = ", ".join(select_columns)
-            cursor.execute(f"SELECT {column_sql} FROM exercises")
+            cursor.execute("SELECT * FROM exercises")
 
         rows = cursor.fetchall()
 
@@ -556,8 +556,19 @@ def main() -> int:
     print_console_report(report, args.examples)
 
     if args.json_out:
-        with open(args.json_out, "w", encoding="utf-8") as f:
-            json.dump(report, f, ensure_ascii=False, indent=2)
+        # Restrict outputs to the current working directory tree.
+        base = os.path.abspath(os.getcwd())
+        out_path = os.path.abspath(os.path.join(base, os.path.expanduser(args.json_out)))
+        if os.path.commonpath([base, out_path]) != base:
+            raise ValueError(f"Output path escapes the allowed directory: {args.json_out}")
+        if os.path.isdir(out_path):
+            raise ValueError(f"Output path is a directory: {out_path}")
+        out_dir = os.path.dirname(out_path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        Path(out_path).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         print(f"JSON report written to: {args.json_out}")
 
     if args.fail_on_breaking:

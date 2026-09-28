@@ -100,14 +100,18 @@ def main() -> int:
         keep.add(str(old_id))
         keep.add(str(new_id))
 
-    placeholders = ",".join("?" for _ in keep)
     ordered = sorted(keep)
 
-    for table, column in CHILD_TABLES.items():
-        db.execute(
-            f"DELETE FROM {table} WHERE {column} NOT IN ({placeholders})", ordered
-        )
-    db.execute(f"DELETE FROM exercises WHERE id NOT IN ({placeholders})", ordered)
+    # The kept ids go into a bound temp table, so every DELETE below is a
+    # fully literal statement — no SQL is assembled at runtime.
+    db.execute("CREATE TEMP TABLE keep_ids (id TEXT PRIMARY KEY)")
+    db.executemany("INSERT OR IGNORE INTO keep_ids VALUES (?)", [(v,) for v in ordered])
+
+    db.execute("DELETE FROM exercise_translations WHERE exercise_id NOT IN (SELECT id FROM keep_ids)")
+    db.execute("DELETE FROM exercise_muscles WHERE exercise_id NOT IN (SELECT id FROM keep_ids)")
+    db.execute("DELETE FROM exercise_equipment WHERE exercise_id NOT IN (SELECT id FROM keep_ids)")
+    db.execute("DELETE FROM exercise_tags WHERE exercise_id NOT IN (SELECT id FROM keep_ids)")
+    db.execute("DELETE FROM exercises WHERE id NOT IN (SELECT id FROM keep_ids)")
 
     kept = db.execute("SELECT COUNT(*) FROM exercises").fetchone()[0]
     db.execute(
@@ -115,10 +119,21 @@ def main() -> int:
     )
     db.commit()
 
-    for table in WHOLE_TABLES + list(CHILD_TABLES):
-        count = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        print(f"  {table:<24} {count}")
-    print(f"  {'exercises':<24} {kept}")
+    for name, count in [
+        ("metadata", db.execute("SELECT COUNT(*) FROM metadata").fetchone()[0]),
+        ("muscles", db.execute("SELECT COUNT(*) FROM muscles").fetchone()[0]),
+        ("muscle_translations", db.execute("SELECT COUNT(*) FROM muscle_translations").fetchone()[0]),
+        ("equipment", db.execute("SELECT COUNT(*) FROM equipment").fetchone()[0]),
+        ("equipment_translations", db.execute("SELECT COUNT(*) FROM equipment_translations").fetchone()[0]),
+        ("languages", db.execute("SELECT COUNT(*) FROM languages").fetchone()[0]),
+        ("exercise_aliases", db.execute("SELECT COUNT(*) FROM exercise_aliases").fetchone()[0]),
+        ("exercise_translations", db.execute("SELECT COUNT(*) FROM exercise_translations").fetchone()[0]),
+        ("exercise_muscles", db.execute("SELECT COUNT(*) FROM exercise_muscles").fetchone()[0]),
+        ("exercise_equipment", db.execute("SELECT COUNT(*) FROM exercise_equipment").fetchone()[0]),
+        ("exercise_tags", db.execute("SELECT COUNT(*) FROM exercise_tags").fetchone()[0]),
+    ]:
+        print("  %-24s %s" % (name, count))
+    print("  %-24s %s" % ("exercises", kept))
 
     db.execute("VACUUM")
     db.close()

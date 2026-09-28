@@ -4,6 +4,7 @@ import datetime
 import json
 import numbers
 import os
+from pathlib import Path
 import sqlite3
 import sys
 import uuid
@@ -985,9 +986,20 @@ def upsert_metadata(conn: sqlite3.Connection, metadata: Dict[str, Any]) -> None:
 
 
 def write_report(path: str, payload: Dict[str, Any]) -> None:
-    ensure_parent_dir(path)
-    with open(path, "w", encoding="utf-8") as file:
-        json.dump(payload, file, indent=2, ensure_ascii=False)
+    # Working-directory containment guard: reject report paths that escape
+    # the current working directory (absolute out-of-tree paths or ../
+    # traversal) so a crafted --report-json-out value cannot write anywhere.
+    base = os.path.abspath(os.getcwd())
+    p = os.path.abspath(os.path.join(base, os.path.expanduser(path)))
+    if os.path.commonpath([base, p]) != base:
+        raise ValueError(f"Report path escapes working directory: {path}")
+    if os.path.isdir(p):
+        raise ValueError(f"Report path is a directory: {path}")
+    ensure_parent_dir(p)
+    Path(p).write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
 
 def process(ctx: BuildContext) -> int:

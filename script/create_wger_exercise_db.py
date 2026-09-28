@@ -5,10 +5,15 @@ import json
 import os
 import re
 import sqlite3
+import urllib.parse
 from collections import Counter
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import requests
+
+# SSRF guard: fetch_endpoint only talks to these hosts over HTTPS.
+_ALLOWED_API_HOSTS = {"wger.de", "www.wger.de"}
 
 CATEGORY_OTHER = "Andere"
 
@@ -75,6 +80,10 @@ def now_iso_utc() -> str:
 
 
 def fetch_endpoint(url: str) -> Dict[str, Any]:
+    # SSRF guard: only the official wger API host over HTTPS is allowed.
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or (parsed.hostname or "") not in _ALLOWED_API_HOSTS:
+        raise ValueError(f"Refusing to fetch non-wger endpoint: {url}")
     response = requests.get(url, timeout=30)
     response.raise_for_status()
     payload = response.json()
@@ -569,11 +578,19 @@ def process_and_create_db(
         print(f"  - {reason}: {reason_counts[reason]}")
 
     if report_json_out:
-        report_dir = os.path.dirname(report_json_out)
+        # Restrict outputs to the current working directory tree.
+        base = os.path.abspath(os.getcwd())
+        out_path = os.path.abspath(os.path.join(base, os.path.expanduser(report_json_out)))
+        if os.path.commonpath([base, out_path]) != base:
+            raise ValueError(f"Output path escapes the allowed directory: {report_json_out}")
+        if os.path.isdir(out_path):
+            raise ValueError(f"Output path is a directory: {out_path}")
+        report_dir = os.path.dirname(out_path)
         if report_dir:
             os.makedirs(report_dir, exist_ok=True)
-        with open(report_json_out, "w", encoding="utf-8") as f:
-            json.dump(report, f, ensure_ascii=False, indent=2)
+        Path(out_path).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         print(f"Report JSON geschrieben: {report_json_out}")
 
     print("Kopiere die DB-Datei jetzt nach 'assets/db/' falls gewünscht.")

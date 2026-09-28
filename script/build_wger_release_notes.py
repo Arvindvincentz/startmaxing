@@ -1,19 +1,28 @@
 import json
 import os
+from pathlib import Path
+
+
+def safe_output_path(raw: str) -> str:
+    base = os.path.abspath(os.getcwd())
+    out_path = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, out_path]) != base:
+        raise ValueError(f"Output path escapes working directory: {raw}")
+    if os.path.isdir(out_path):
+        raise ValueError(f"Output path is a directory: {raw}")
+    return out_path
 
 
 def main() -> int:
     build_path = os.environ["BUILD_REPORT_PATH"]
     diff_path = os.environ["DIFF_REPORT_PATH"]
-    out_path = os.environ["RELEASE_NOTES_PATH"]
+    out_path = safe_output_path(os.environ["RELEASE_NOTES_PATH"])
 
-    with open(build_path, "r", encoding="utf-8") as f:
-        build = json.load(f)
+    build = json.loads(Path(build_path).read_text(encoding="utf-8"))
 
     diff = {}
     if os.path.exists(diff_path):
-        with open(diff_path, "r", encoding="utf-8") as f:
-            diff = json.load(f)
+        diff = json.loads(Path(diff_path).read_text(encoding="utf-8"))
 
     bmeta = build.get("build", {})
     bsum = build.get("summary", {})
@@ -52,8 +61,7 @@ def main() -> int:
     lines.append("")
     lines.append("This is a data-artifact release channel used by app-side catalog refresh.")
 
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0
 
 

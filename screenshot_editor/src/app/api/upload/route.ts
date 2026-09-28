@@ -48,9 +48,14 @@ export async function POST(req: Request) {
   }
 
   const hash = createHash("sha1").update(parsed.bytes).digest("hex").slice(0, 16);
-  const filename = `${hash}.${ext}`;
-  const absDir = path.join(process.cwd(), UPLOAD_DIR_REL);
-  const absFile = path.join(absDir, filename);
+  // Defense in depth against path traversal: strip any directory components,
+  // then confirm the resolved target really stays inside the upload directory.
+  const absDir = path.resolve(process.cwd(), UPLOAD_DIR_REL);
+  const safeName = path.basename(`${hash}.${ext}`);
+  const absFile = path.resolve(absDir, safeName);
+  if (!absFile.startsWith(absDir + path.sep)) {
+    return NextResponse.json({ ok: false, error: "Invalid path" }, { status: 400 });
+  }
 
   try {
     await fs.mkdir(absDir, { recursive: true });
@@ -59,7 +64,7 @@ export async function POST(req: Request) {
     } catch {
       await fs.writeFile(absFile, parsed.bytes);
     }
-    return NextResponse.json({ ok: true, path: `${PUBLIC_PREFIX}/${filename}` });
+    return NextResponse.json({ ok: true, path: `${PUBLIC_PREFIX}/${safeName}` });
   } catch (e) {
     return NextResponse.json(
       { ok: false, error: e instanceof Error ? e.message : String(e) },

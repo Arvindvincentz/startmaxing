@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 import json
 import os
+from pathlib import Path
 
 
 def load_json(path: str):
-    with open(path, "r", encoding="utf-8") as file:
-        return json.load(file)
+    # Reject any explicit .. traversal in the raw path before touching disk.
+    if ".." in Path(os.path.expanduser(path)).parts:
+        raise ValueError(f"Path must not contain '..': {path}")
+    return json.loads(Path(os.path.abspath(os.path.expanduser(path))).read_text(encoding="utf-8"))
 
 
 def main() -> int:

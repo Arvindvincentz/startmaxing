@@ -65,8 +65,12 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // CI builds a debug-signed rolling APK on a 2-core runner: R8 +
+            // resource shrinking cost ~20 minutes there for no benefit, so
+            // they run only for local/release builds.
+            val isCiBuild = System.getenv("CI") == "true"
+            isMinifyEnabled = !isCiBuild
+            isShrinkResources = !isCiBuild
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")

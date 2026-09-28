@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 import json
 import os
+from pathlib import Path
+
+
+def safe_output_path(raw: str) -> str:
+    base = os.path.abspath(os.getcwd())
+    out_path = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, out_path]) != base:
+        raise ValueError(f"Output path escapes working directory: {raw}")
+    if os.path.isdir(out_path):
+        raise ValueError(f"Output path is a directory: {raw}")
+    return out_path
 
 
 def load_json(path: str):
-    with open(path, "r", encoding="utf-8") as file:
-        return json.load(file)
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def main() -> int:
     build_path = os.environ["BUILD_REPORT_PATH"]
     diff_path = os.environ["DIFF_REPORT_PATH"]
-    out_path = os.environ["RELEASE_NOTES_PATH"]
+    out_path = safe_output_path(os.environ["RELEASE_NOTES_PATH"])
     country_code = os.environ.get("COUNTRY_CODE", "").strip().lower()
 
     build = load_json(build_path)
@@ -51,8 +61,7 @@ def main() -> int:
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
-    with open(out_path, "w", encoding="utf-8") as file:
-        file.write("\n".join(lines) + "\n")
+    Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     return 0
 

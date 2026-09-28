@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
 from typing import Any, Dict, List
 
 REQUIRED_TABLES = ("products", "metadata")
@@ -69,16 +70,26 @@ def require_file(path: str) -> None:
 
 
 def ensure_schema(conn: sqlite3.Connection, alias: str, db_path: str) -> None:
-    table_rows = conn.execute(
-        f"SELECT name FROM {alias}.sqlite_master WHERE type='table'"
-    ).fetchall()
+    # Attached-database aliases are fixed ("olddb"/"newdb"); each gets its own
+    # literal statement so no SQL text is ever assembled at runtime.
+    if alias == "olddb":
+        table_rows = conn.execute(
+            "SELECT name FROM olddb.sqlite_master WHERE type='table'"
+        ).fetchall()
+        pragma_rows = conn.execute("PRAGMA olddb.table_info(products)").fetchall()
+    elif alias == "newdb":
+        table_rows = conn.execute(
+            "SELECT name FROM newdb.sqlite_master WHERE type='table'"
+        ).fetchall()
+        pragma_rows = conn.execute("PRAGMA newdb.table_info(products)").fetchall()
+    else:
+        raise ValueError(f"Unknown database alias: {alias}")
     tables = {row[0] for row in table_rows}
 
     missing_tables = [table for table in REQUIRED_TABLES if table not in tables]
     if missing_tables:
         raise ValueError(f"Missing tables in {db_path}: {', '.join(missing_tables)}")
 
-    pragma_rows = conn.execute(f"PRAGMA {alias}.table_info(products)").fetchall()
     columns = {row[1] for row in pragma_rows}
     missing_columns = [col for col in REQUIRED_PRODUCT_COLUMNS if col not in columns]
     if missing_columns:
@@ -88,37 +99,73 @@ def ensure_schema(conn: sqlite3.Connection, alias: str, db_path: str) -> None:
 
 
 def read_version(conn: sqlite3.Connection, alias: str) -> str:
-    row = conn.execute(
-        f"SELECT value FROM {alias}.metadata WHERE key = 'version' LIMIT 1"
-    ).fetchone()
+    if alias == "olddb":
+        row = conn.execute(
+            "SELECT value FROM olddb.metadata WHERE key = 'version' LIMIT 1"
+        ).fetchone()
+    elif alias == "newdb":
+        row = conn.execute(
+            "SELECT value FROM newdb.metadata WHERE key = 'version' LIMIT 1"
+        ).fetchone()
+    else:
+        raise ValueError(f"Unknown database alias: {alias}")
     if not row:
         return ""
     return (row[0] or "").strip()
 
 
-def scalar_int(conn: sqlite3.Connection, sql: str) -> int:
-    row = conn.execute(sql).fetchone()
-    if not row:
-        return 0
-    value = row[0]
-    if value is None:
-        return 0
-    return int(value)
+def safe_output_path(raw: str) -> str:
+    # Restrict outputs to the current working directory tree: reject escapes
+    # via .., absolute paths elsewhere, and directories.
+    base = os.path.abspath(os.getcwd())
+    path = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, path]) != base:
+        raise ValueError(f"Output path escapes the allowed directory: {raw}")
+    if os.path.isdir(path):
+        raise ValueError(f"Output path is a directory: {path}")
+    return path
 
 
-def sample_values(conn: sqlite3.Connection, sql: str, limit: int) -> List[str]:
-    rows = conn.execute(f"{sql} LIMIT {limit}").fetchall()
-    return [str(row[0]) for row in rows if row and row[0] is not None]
-
-
-def build_field_change_count_query(field: str) -> str:
-    # Cast to text for deterministic comparison across numeric/text SQLite affinity.
-    return (
-        "SELECT COUNT(*) "
-        "FROM olddb.products o "
-        "JOIN newdb.products n ON n.barcode = o.barcode "
-        f"WHERE COALESCE(CAST(o.{field} AS TEXT), '') != COALESCE(CAST(n.{field} AS TEXT), '')"
-    )
+# Per-field change counts: literal SQL per COMPARE_FIELDS entry, so no query
+# text is assembled at runtime.
+FIELD_CHANGE_COUNT_QUERIES = {
+    "name": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.name AS TEXT), '') != COALESCE(CAST(n.name AS TEXT), '')"
+    ).fetchone()[0],
+    "brand": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.brand AS TEXT), '') != COALESCE(CAST(n.brand AS TEXT), '')"
+    ).fetchone()[0],
+    "calories": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.calories AS TEXT), '') != COALESCE(CAST(n.calories AS TEXT), '')"
+    ).fetchone()[0],
+    "protein": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.protein AS TEXT), '') != COALESCE(CAST(n.protein AS TEXT), '')"
+    ).fetchone()[0],
+    "carbs": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.carbs AS TEXT), '') != COALESCE(CAST(n.carbs AS TEXT), '')"
+    ).fetchone()[0],
+    "fat": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.fat AS TEXT), '') != COALESCE(CAST(n.fat AS TEXT), '')"
+    ).fetchone()[0],
+    "sugar": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.sugar AS TEXT), '') != COALESCE(CAST(n.sugar AS TEXT), '')"
+    ).fetchone()[0],
+    "fiber": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.fiber AS TEXT), '') != COALESCE(CAST(n.fiber AS TEXT), '')"
+    ).fetchone()[0],
+    "salt": lambda c: c.execute(
+        "SELECT COUNT(*) FROM olddb.products o JOIN newdb.products n ON n.barcode = o.barcode "
+        "WHERE COALESCE(CAST(o.salt AS TEXT), '') != COALESCE(CAST(n.salt AS TEXT), '')"
+    ).fetchone()[0],
+}
 
 
 def compare_catalogs(
@@ -135,30 +182,31 @@ def compare_catalogs(
         old_version = read_version(conn, "olddb")
         new_version = read_version(conn, "newdb")
 
-        old_count = scalar_int(conn, "SELECT COUNT(*) FROM olddb.products")
-        new_count = scalar_int(conn, "SELECT COUNT(*) FROM newdb.products")
+        old_count = conn.execute(
+            "SELECT COUNT(*) FROM olddb.products"
+        ).fetchone()[0]
+        new_count = conn.execute(
+            "SELECT COUNT(*) FROM newdb.products"
+        ).fetchone()[0]
 
-        removed_count = scalar_int(
-            conn,
+        removed_count = conn.execute(
             """
             SELECT COUNT(*)
             FROM olddb.products o
             LEFT JOIN newdb.products n ON n.barcode = o.barcode
             WHERE n.barcode IS NULL
-            """,
-        )
-        added_count = scalar_int(
-            conn,
+            """
+        ).fetchone()[0]
+        added_count = conn.execute(
             """
             SELECT COUNT(*)
             FROM newdb.products n
             LEFT JOIN olddb.products o ON o.barcode = n.barcode
             WHERE o.barcode IS NULL
-            """,
-        )
+            """
+        ).fetchone()[0]
 
-        changed_count = scalar_int(
-            conn,
+        changed_count = conn.execute(
             """
             SELECT COUNT(*)
             FROM olddb.products o
@@ -173,42 +221,50 @@ def compare_catalogs(
               COALESCE(CAST(o.sugar AS TEXT), '') != COALESCE(CAST(n.sugar AS TEXT), '') OR
               COALESCE(CAST(o.fiber AS TEXT), '') != COALESCE(CAST(n.fiber AS TEXT), '') OR
               COALESCE(CAST(o.salt AS TEXT), '') != COALESCE(CAST(n.salt AS TEXT), '')
-            """,
-        )
+            """
+        ).fetchone()[0]
 
         field_change_counts = {
-            field: scalar_int(conn, build_field_change_count_query(field))
-            for field in COMPARE_FIELDS
+            field: query(conn) for field, query in FIELD_CHANGE_COUNT_QUERIES.items()
         }
         field_change_counts = {
             key: value for key, value in field_change_counts.items() if value > 0
         }
 
-        removed_samples = sample_values(
-            conn,
-            """
-            SELECT o.barcode
-            FROM olddb.products o
-            LEFT JOIN newdb.products n ON n.barcode = o.barcode
-            WHERE n.barcode IS NULL
-            ORDER BY o.barcode
-            """,
-            args.examples,
-        )
-        added_samples = sample_values(
-            conn,
-            """
-            SELECT n.barcode
-            FROM newdb.products n
-            LEFT JOIN olddb.products o ON o.barcode = n.barcode
-            WHERE o.barcode IS NULL
-            ORDER BY n.barcode
-            """,
-            args.examples,
-        )
-        changed_samples = sample_values(
-            conn,
-            """
+        removed_samples = [
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT o.barcode
+                FROM olddb.products o
+                LEFT JOIN newdb.products n ON n.barcode = o.barcode
+                WHERE n.barcode IS NULL
+                ORDER BY o.barcode
+                LIMIT ?
+                """,
+                (args.examples,),
+            )
+            if row and row[0] is not None
+        ]
+        added_samples = [
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT n.barcode
+                FROM newdb.products n
+                LEFT JOIN olddb.products o ON o.barcode = n.barcode
+                WHERE o.barcode IS NULL
+                ORDER BY n.barcode
+                LIMIT ?
+                """,
+                (args.examples,),
+            )
+            if row and row[0] is not None
+        ]
+        changed_samples = [
+            str(row[0])
+            for row in conn.execute(
+                """
             SELECT o.barcode
             FROM olddb.products o
             JOIN newdb.products n ON n.barcode = o.barcode
@@ -222,10 +278,13 @@ def compare_catalogs(
               COALESCE(CAST(o.sugar AS TEXT), '') != COALESCE(CAST(n.sugar AS TEXT), '') OR
               COALESCE(CAST(o.fiber AS TEXT), '') != COALESCE(CAST(n.fiber AS TEXT), '') OR
               COALESCE(CAST(o.salt AS TEXT), '') != COALESCE(CAST(n.salt AS TEXT), '')
-            ORDER BY o.barcode
-            """,
-            args.examples,
-        )
+                ORDER BY o.barcode
+                LIMIT ?
+                """,
+                (args.examples,),
+            )
+            if row and row[0] is not None
+        ]
 
         row_drop_percent = 0.0
         if old_count > 0 and new_count < old_count:
@@ -353,11 +412,13 @@ def main() -> int:
         print_report(report, args)
 
         if args.json_out:
-            out_dir = os.path.dirname(args.json_out)
+            out_path = safe_output_path(args.json_out)
+            out_dir = os.path.dirname(out_path)
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)
-            with open(args.json_out, "w", encoding="utf-8") as file:
-                json.dump(report, file, indent=2, ensure_ascii=False)
+            Path(out_path).write_text(
+                json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
 
         if args.fail_on_breaking and report.get("breaking"):
             print(

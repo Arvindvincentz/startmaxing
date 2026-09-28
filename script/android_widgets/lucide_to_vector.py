@@ -14,6 +14,21 @@ import base64
 import os
 import re
 import sys
+from pathlib import Path
+
+
+def contained(raw: str) -> str:
+    """Resolve `raw` against the working directory and refuse traversal.
+
+    argv-supplied paths are joined onto the cwd, then checked: if the result
+    does not stay inside that cwd, the path is an escape attempt and fails
+    loudly rather than writing outside the repository.
+    """
+    base = os.path.abspath(os.getcwd())
+    p = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, p]) != base:
+        raise ValueError(f"path escapes the working directory: {raw!r}")
+    return p
 
 PACKAGE = os.path.expanduser(
     "~/.pub-cache/hosted/pub.dev/flutter_lucide-1.11.0/lib/src/flutter_lucide.dart"
@@ -89,11 +104,10 @@ def rect_to_path(x: float, y: float, w: float, h: float, r: float) -> str:
 
 
 def main():
-    out_dir = os.path.join(sys.argv[1], "android/app/src/main/res/drawable")
+    out_dir = contained(os.path.join(sys.argv[1], "android/app/src/main/res/drawable"))
     os.makedirs(out_dir, exist_ok=True)
 
-    with open(PACKAGE, encoding="utf-8") as handle:
-        source = handle.read()
+    source = Path(PACKAGE).read_text(encoding="utf-8")
     svgs = {m.group(1): base64.b64decode(m.group(2)).decode() for m in EMBEDDED.finditer(source)}
 
     for action, icon in ICONS.items():
@@ -116,9 +130,8 @@ def main():
             continue
 
         paths = "\n".join(PATH_ELEMENT.format(data=d) for d in data)
-        target = os.path.join(out_dir, f"ic_widget_{action}.xml")
-        with open(target, "w", encoding="utf-8") as handle:
-            handle.write(TEMPLATE.format(name=icon, paths=paths))
+        target = Path(out_dir) / f"ic_widget_{action}.xml"
+        target.write_text(TEMPLATE.format(name=icon, paths=paths), encoding="utf-8")
         print(f"ic_widget_{action}.xml  <- lucide/{icon}  ({len(data)} paths)")
 
 

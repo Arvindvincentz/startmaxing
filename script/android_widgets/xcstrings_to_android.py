@@ -11,11 +11,26 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
 SOURCE = "ios/TrainLibreLiveActivity/Localizable.xcstrings"
 LOCALES = {"en": "values", "de": "values-de", "fr": "values-fr", "it": "values-it", "ja": "values-ja"}
+
+
+def contained(raw: str) -> str:
+    """Resolve `raw` against the working directory and refuse traversal.
+
+    The argv-supplied root is joined onto the cwd, then checked: if the result
+    does not stay inside that cwd, the path is an escape attempt and fails
+    loudly rather than writing outside the repository.
+    """
+    base = os.path.abspath(os.getcwd())
+    p = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, p]) != base:
+        raise ValueError(f"path escapes the working directory: {raw!r}")
+    return p
 
 # A key is either a plain identifier, or an identifier followed by the single
 # placeholder Xcode folds into the key itself.
@@ -74,8 +89,8 @@ def android_escape(value: str) -> str:
 
 
 def main():
-    with open(os.path.join(ROOT, SOURCE), encoding="utf-8") as handle:
-        catalogue = json.load(handle)
+    root = contained(ROOT)
+    catalogue = json.loads(Path(root, SOURCE).read_text(encoding="utf-8"))
 
     source_language = catalogue.get("sourceLanguage", "en")
     collected = {locale: {} for locale in LOCALES}
@@ -113,9 +128,9 @@ def main():
         values = collected[locale]
         if not values:
             continue
-        target_dir = os.path.join(ROOT, "android/app/src/main/res", directory)
+        target_dir = os.path.join(root, "android/app/src/main/res", directory)
         os.makedirs(target_dir, exist_ok=True)
-        target = os.path.join(target_dir, "widget_strings.xml")
+        target = Path(target_dir) / "widget_strings.xml"
         lines = [
             '<?xml version="1.0" encoding="utf-8"?>',
             "<!--",
@@ -128,8 +143,7 @@ def main():
         for name in sorted(values):
             lines.append(f"    <string name=\"{name}\">{android_escape(values[name])}</string>")
         lines.append("</resources>")
-        with open(target, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"{directory}/widget_strings.xml: {len(values)} strings")
 
     print(f"\nSkipped {len(skipped)} format-string keys (composed in code):")

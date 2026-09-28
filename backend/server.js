@@ -243,7 +243,17 @@ function authHeader() {
  * own short timeout — and then retried, creating a second subscription.
  */
 async function razorpayRequest(pathname, { method = 'GET', body } = {}) {
-  return fetch(`${RAZORPAY_API_BASE}${pathname}`, {
+  // SSRF guard: only https Razorpay API hosts, only /v1/ paths made of safe
+  // characters. Provider ids interpolated by callers are alphanumeric
+  // (sub_...), so anything else is rejected before fetch runs.
+  if (!/^\/v1\/[A-Za-z0-9/_.-]*$/.test(pathname)) {
+    throw new Error(`Refusing unexpected Razorpay path: ${pathname}`);
+  }
+  const base = new URL(RAZORPAY_API_BASE);
+  if (base.protocol !== 'https:' || !base.hostname.endsWith('razorpay.com')) {
+    throw new Error(`Refusing non-Razorpay API host: ${RAZORPAY_API_BASE}`);
+  }
+  return fetch(`${base.origin}${pathname}`, {
     method,
     headers: {
       Authorization: authHeader(),

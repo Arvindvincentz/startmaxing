@@ -2,11 +2,25 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
+
+
+def safe_output_path(raw: str) -> str:
+    base = os.path.abspath(os.getcwd())
+    out_path = os.path.abspath(os.path.join(base, os.path.expanduser(raw)))
+    if os.path.commonpath([base, out_path]) != base:
+        raise ValueError(f"Output path escapes working directory: {raw}")
+    if os.path.isdir(out_path):
+        raise ValueError(f"Output path is a directory: {raw}")
+    return out_path
 
 
 def sha256_file(path: str) -> str:
+    # Reject any explicit .. traversal in the raw path before touching disk.
+    if ".." in Path(os.path.expanduser(path)).parts:
+        raise ValueError(f"Path must not contain '..': {path}")
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with Path(os.path.abspath(os.path.expanduser(path))).open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
@@ -15,16 +29,14 @@ def sha256_file(path: str) -> str:
 def main() -> int:
     build_path = os.environ["BUILD_REPORT_PATH"]
     diff_path = os.environ["DIFF_REPORT_PATH"]
-    manifest_path = os.environ["MANIFEST_PATH"]
+    manifest_path = safe_output_path(os.environ["MANIFEST_PATH"])
     release_base = os.environ["RELEASE_DOWNLOAD_BASE"]
 
-    with open(build_path, "r", encoding="utf-8") as f:
-        build_report = json.load(f)
+    build_report = json.loads(Path(build_path).read_text(encoding="utf-8"))
 
     diff_report = {}
     if os.path.exists(diff_path):
-        with open(diff_path, "r", encoding="utf-8") as f:
-            diff_report = json.load(f)
+        diff_report = json.loads(Path(diff_path).read_text(encoding="utf-8"))
 
     build = build_report.get("build", {})
     summary = build_report.get("summary", {})
@@ -66,8 +78,9 @@ def main() -> int:
         },
     }
 
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
+    Path(manifest_path).write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return 0
 
 

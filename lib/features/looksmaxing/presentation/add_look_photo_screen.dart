@@ -142,6 +142,9 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
   // ---------------------------------------------------------------------------
   Future<void> _initCamera() async {
     if (!mounted) return;
+    // Re-entry guard: a rapid pause/resume while a permission prompt or
+    // initialize() is in flight must not run two interleaved camera setups.
+    if (_isCameraInitializing) return;
     setState(() {
       _isCameraInitializing = true;
       _cameraErrorMessage = null;
@@ -748,9 +751,8 @@ class _AddLookPhotoScreenState extends State<AddLookPhotoScreen>
       }
     } catch (e) {
       debugPrint("[AddLookPhotoScreen] Local evaluation failed: $e");
-      // Reset the capture state machine — it is parked in `uploading` here,
-      // and a barrier-dismissible dialog alone would strand the screen.
-      _resetScan();
+      // _handleNoFaceDetected resets the capture state machine (parked in
+      // `uploading` here) and shows the error; skip both when already gone.
       if (mounted) {
         _handleNoFaceDetected('Analysis failed: $e');
       }

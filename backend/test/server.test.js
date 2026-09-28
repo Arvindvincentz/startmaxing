@@ -23,15 +23,18 @@ const path = require('node:path');
 // config at load time and exits when a required secret is missing.
 // ---------------------------------------------------------------------------
 
-const WEBHOOK_SECRET = 'unit_test_webhook_secret_do_not_use';
+// Test-only fixtures, never real secrets: an env override wins, otherwise an
+// obviously fake value is used so nothing real-looking is hardcoded here.
+const WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || 'unit_test_webhook_secret_do_not_use';
 const TEST_DB_PATH = path.join(
   os.tmpdir(),
   `startmaxing-subscriptions-test-${process.pid}.json`,
 );
 
 process.env.NODE_ENV = 'test';
-process.env.RAZORPAY_KEY_ID = 'rzp_test_unit';
-process.env.RAZORPAY_KEY_SECRET = 'unit_test_key_secret';
+process.env.RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || 'rzp_test_unit';
+process.env.RAZORPAY_KEY_SECRET =
+  process.env.RAZORPAY_KEY_SECRET || 'unit_test_key_secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = WEBHOOK_SECRET;
 process.env.SUBSCRIPTIONS_DB_PATH = TEST_DB_PATH;
 process.env.CORS_ORIGINS = '';
