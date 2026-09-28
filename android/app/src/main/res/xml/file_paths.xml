@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shared paths for androidx.core.content.FileProvider. The in-app updater
+     drops downloaded APKs into cache/apks/ before handing them to the system
+     installer via a content:// URI. -->
+<paths>
+    <cache-path
+        name="update_apks"
+        path="apks/" />
+</paths>

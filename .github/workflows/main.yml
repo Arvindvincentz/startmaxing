@@ -1,0 +1,122 @@
+name: Build & Release APK
+
+# Builds the release APK on every push to main (and on demand) and publishes
+# it as a rolling "latest" pre-release, which the app's in-app updater reads.
+# Pushing a v* tag additionally creates a versioned GitHub Release.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.apk.outputs.version }}
+      version_code: ${{ steps.apk.outputs.version_code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.2
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        env:
+          # Fine-grained, read-only PAT scoped to this repository. Baked into
+          # the APK's BuildConfig so the in-app updater can read the private
+          # "latest" release. Leave the secret unset to build without a token.
+          GITHUB_UPDATE_PAT: ${{ secrets.GITHUB_UPDATE_PAT }}
+        run: flutter build apk --release
+
+      - name: Prepare release assets
+        id: apk
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/^version:[[:space:]]*//' | cut -d '+' -f 1)
+          VERSION_CODE=$(grep '^version:' pubspec.yaml | sed 's/^version:[[:space:]]*//' | cut -d '+' -f 2)
+          mv build/app/outputs/flutter-apk/app-release.apk startmaxing-latest.apk
+          cat > latest-version.json <<EOF
+          {"versionName": "$VERSION", "versionCode": $VERSION_CODE, "apk": "startmaxing-latest.apk"}
+          EOF
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: startmaxing-apk
+          path: |
+            startmaxing-latest.apk
+            latest-version.json
+          if-no-files-found: error
+
+  release-latest:
+    name: Publish rolling latest release
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: startmaxing-apk
+
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Recreate the "latest" release so its tag always points at the
+          # newest main commit. There is a brief window without a release; the
+          # in-app updater treats a 404 there as "no update available".
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest \
+            --title "Latest build (build ${{ github.run_number }}, v${{ needs.build.outputs.version }})" \
+            --notes "Automated build of main at ${{ github.sha }}. Installed by the in-app updater." \
+            --prerelease \
+            startmaxing-latest.apk latest-version.json
+
+  release-tag:
+    name: Attach APK to versioned release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: startmaxing-apk
+
+      - name: Rename APK to versioned name
+        run: mv startmaxing-latest.apk "startmaxing-${{ needs.build.outputs.version }}.apk"
+
+      - name: Create versioned release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --title "Startmaxing v${{ needs.build.outputs.version }}" \
+            --generate-notes \
+            "startmaxing-${{ needs.build.outputs.version }}.apk"

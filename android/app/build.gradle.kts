@@ -8,6 +8,14 @@ val localProps = Properties().apply {
 val flutterVersionName = localProps.getProperty("flutter.versionName") ?: "0.0.0"
 val flutterVersionCode = (localProps.getProperty("flutter.versionCode") ?: "1").toInt()
 
+// In-app updater token for the private GitHub repository. CI injects it via
+// the GITHUB_UPDATE_PAT secret; local builds read githubUpdatePat from
+// local.properties. Either way it is baked into the APK, so the PAT must be
+// fine-grained, read-only, and scoped to this repository only.
+val githubUpdatePat = System.getenv("GITHUB_UPDATE_PAT")
+    ?: localProps.getProperty("githubUpdatePat")
+    ?: ""
+
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
@@ -22,17 +30,19 @@ plugins {
 }
 
 android {
-    namespace = "com.rfivesix.trainlibre"
+    namespace = "com.startmaxing.app"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.rfivesix.trainlibre"
+        applicationId = "com.startmaxing.app"
         versionName = flutterVersionName
         versionCode = flutterVersionCode
 
         minSdk = 26
         targetSdk = 36
+
+        buildConfigField("String", "GITHUB_UPDATE_PAT", "\"$githubUpdatePat\"")
     }
 
     dependenciesInfo {
@@ -74,7 +84,10 @@ android {
 
     // Only the widget configuration Activities are Compose; the app itself
     // stays Flutter.
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 flutter { source = "../.." }

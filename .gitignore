@@ -102,3 +102,6 @@ server/.venv/
 .freebuff/
 .serena/
 skills/
+
+# ZCode local tooling
+.zcodeignore
