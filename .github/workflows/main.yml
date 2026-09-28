@@ -91,8 +91,8 @@ jobs:
           # Recreate the "latest" release so its tag always points at the
           # newest main commit. There is a brief window without a release; the
           # in-app updater treats a 404 there as "no update available".
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest \
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create latest --repo "$GITHUB_REPOSITORY" \
             --title "Latest build (build ${{ github.run_number }}, v${{ needs.build.outputs.version }})" \
             --notes "Automated build of main at ${{ github.sha }}. Installed by the in-app updater." \
             --prerelease \
@@ -116,7 +116,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ github.ref_name }}" \
+          gh release create "${{ github.ref_name }}" --repo "$GITHUB_REPOSITORY" \
             --title "Startmaxing v${{ needs.build.outputs.version }}" \
             --generate-notes \
             "startmaxing-${{ needs.build.outputs.version }}.apk"
