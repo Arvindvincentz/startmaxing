@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "columns": [
+    {
+      "id": "81bf6c73-c30e-4ca9-a81c-6f187aa59b97",
+      "name": "To Do",
+      "role": "todo",
+      "description": "want to scan the scan page of our project",
+      "icon": "layers",
+      "color": "#6b7280"
+    },
+    {
+      "id": "cb63f0fc-1b60-4a21-9ba9-58fb16dc4f5b",
+      "name": "Planning",
+      "description": "project scan page probelm fixing is the goal",
+      "icon": "map",
+      "color": "#8b5cf6",
+      "autoSpawn": true,
+      "permissionMode": "bypassPermissions",
+      "agentOverride": "antigravity",
+      "handoffContext": true,
+      "sessionTarget": "isolated",
+      "sessionSpawnStrategy": "always_spawn_new",
+      "planExitTarget": "Executing"
+    },
+    {
+      "id": "6d01f058-5004-4aad-8c56-696685fd27f1",
+      "name": "Executing",
+      "icon": "square-terminal",
+      "autoSpawn": true
+    },
+    {
+      "id": "05356677-d89c-4c0f-a862-1317768901e1",
+      "name": "Code Review",
+      "icon": "code",
+      "color": "#f59e0b",
+      "autoSpawn": true
+    },
+    {
+      "id": "0c37197b-9f58-4f6d-88d6-dc5afd1a74b6",
+      "name": "Testing",
+      "icon": "flask-conical",
+      "color": "#06b6d4",
+      "autoSpawn": true
+    },
+    {
+      "id": "a1fdacdc-d388-4144-8e6a-c95b0b4befeb",
+      "name": "Merge",
+      "icon": "merge",
+      "color": "#f97316",
+      "autoSpawn": true
+    },
+    {
+      "id": "66dc3530-1fb7-4bf8-b54f-0317a64d258c",
+      "name": "Done",
+      "role": "done",
+      "icon": "circle-check-big",
+      "color": "#10b981"
+    }
+  ],
+  "_modifiedBy": "a0632178d0b2"
+}

@@ -1,0 +1,104 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+.vscode/
+
+# Python Cache
+__pycache__/
+
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+/ios/build/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+android/key.properties
+*.jks
+*.keystore
+android/key.properties
+*.jks
+*.keystore
+
+# Other
+docs/node_modules/
+
+# AI Agents & Preflight Skills
+.agents/
+skills-lock.json
+CLAUDE.md
+.claude/
+.jules/
+
+# Fastlane local standalone bundles
+ios/vendor/bundle/
+ios/.bundle/
+ios/fastlane/.env
+
+# Subscription backend secrets and state. The Razorpay key secret and the
+# webhook secret must never be committed: with the webhook secret in the tree,
+# anyone can forge a signed "subscription.activated" body; with the key secret,
+# anyone can create and charge subscriptions. The store holds customer email
+# addresses and per-device token hashes.
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/subscriptions_db.json
+backend/subscriptions_db.json.tmp
+
+# App Review Information: goes to Apple only, never public. notes.txt carries
+# the reviewer API key, the rest is personal contact data (name, email, phone,
+# demo account). The public store listing under ios/fastlane/metadata/<locale>/
+# stays tracked; its source of truth is metadata/app_store/*.md, regenerated
+# locally by script/sync_store_metadata.sh.
+ios/fastlane/metadata/review_information/
+# Local planning notes (not public)
+/planning/
+.kangentic/
+.claude/settings.local.json
+kangentic.local.json
+
+# Local device data dumps (personal app state, never publish)
+/prefs.xml
+/prefs_mod.xml
+
+# Local toolchain caches and virtualenvs
+android/.gradle/
+server/.venv/
+
+# Local AI-tool state
+.freebuff/
+.serena/
+skills/

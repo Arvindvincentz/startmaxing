@@ -1,0 +1,46 @@
+{
+  "de": [
+    "today_s_photo_progress_capslock",
+    "view_all",
+    "face_progress",
+    "look_maxing",
+    "food_progress",
+    "meal_photos",
+    "no_progress_pics_yet",
+    "zero_photos_today",
+    "workoutPhotoRemoveConfirm"
+  ],
+
+  "fr": [
+    "today_s_photo_progress_capslock",
+    "view_all",
+    "face_progress",
+    "look_maxing",
+    "food_progress",
+    "meal_photos",
+    "no_progress_pics_yet",
+    "zero_photos_today"
+  ],
+
+  "it": [
+    "today_s_photo_progress_capslock",
+    "view_all",
+    "face_progress",
+    "look_maxing",
+    "food_progress",
+    "meal_photos",
+    "no_progress_pics_yet",
+    "zero_photos_today"
+  ],
+
+  "ja": [
+    "today_s_photo_progress_capslock",
+    "view_all",
+    "face_progress",
+    "look_maxing",
+    "food_progress",
+    "meal_photos",
+    "no_progress_pics_yet",
+    "zero_photos_today"
+  ]
+}

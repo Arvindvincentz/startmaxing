@@ -1,0 +1,7 @@
+Startmaxing 1.3.0 — Official Release Candidate
+
+All major features and workflows for version 1.3.0 (Supersets, OpenExerciseDB catalog migration, exercise-specific logging fields, and Diary body weight entry) have been fully verified during the 1.3.0-beta.1 testing period. Only minor cosmetic refinements, typography alignments, and layout polish have been added since.
+
+No specific testing focus is required for this build. Please verify general stability and smooth day-to-day operation.
+
+Thank you for testing Startmaxing!

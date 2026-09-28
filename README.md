@@ -1,0 +1,204 @@
+<div align="center">
+  <img src="assets/icon/train-libre_app_icon.png" alt="Startmaxing App Icon" width="128" height="128">
+
+  <h1>Startmaxing</h1>
+
+  <p><b>Private workout and nutrition tracking for Android and iOS.</b></p>
+
+  <p>
+    <a href="https://github.com/rfivesix/train-libre/stargazers">
+      <img src="https://img.shields.io/github/stars/rfivesix/train-libre?style=for-the-badge&color=F5B301" alt="Stars">
+    </a>
+    <a href="https://github.com/rfivesix/train-libre/network/members">
+      <img src="https://img.shields.io/github/forks/rfivesix/train-libre?style=for-the-badge&color=4C9BE8" alt="Forks">
+    </a>
+    <a href="https://github.com/rfivesix/train-libre/issues">
+      <img src="https://img.shields.io/github/issues/rfivesix/train-libre?style=for-the-badge&color=E05D44" alt="Open Issues">
+    </a>
+    <a href="https://github.com/rfivesix/train-libre/releases">
+      <img src="https://img.shields.io/github/v/release/rfivesix/train-libre?style=for-the-badge&color=34C759" alt="Latest Release">
+    </a>
+    <a href="https://github.com/rfivesix/train-libre/watchers">
+      <img src="https://img.shields.io/github/watchers/rfivesix/train-libre?style=for-the-badge&color=7A3EF0" alt="Watchers">
+    </a>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Flutter-App-02569B?style=for-the-badge&logo=flutter&logoColor=white" alt="Flutter">
+    <img src="https://img.shields.io/badge/Drift-Local%20Database-0175C2?style=for-the-badge&logo=sqlite&logoColor=white" alt="Drift">
+    <img src="https://img.shields.io/badge/Offline%20First-Architecture-2E8B57?style=for-the-badge" alt="Offline First">
+    <img src="https://img.shields.io/badge/Android%20%26%20iOS-Supported-111827?style=for-the-badge" alt="Android and iOS">
+  </p>
+</div>
+
+<br />
+
+Startmaxing is an open-source, offline-first fitness app for logging workouts, calories, macros, bodyweight, and recovery — without ads, mandatory accounts, or commercial tracking.
+
+Designed for people who want serious tracking without social feeds, gamification, or subscription pressure, Startmaxing prioritizes **privacy**, **local data ownership**, and **transparent analytics**.
+
+### Screenshots
+
+<div align="center">
+  <table>
+    <tr>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_diary.png" alt="Diary Log" width="100%"><br>
+        <sub><b>Diary</b></sub>
+      </td>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_running_workout.png" alt="Workout Tracking" width="100%"><br>
+        <sub><b>Workout</b></sub>
+      </td>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_nutrition.png" alt="Nutrition Tracking" width="100%"><br>
+        <sub><b>Nutrition</b></sub>
+      </td>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_ai.png" alt="AI Meal Capture" width="100%"><br>
+        <sub><b>AI Meal Capture</b></sub>
+      </td>
+    </tr>
+    <tr>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_recovery.png" alt="Recovery Trends" width="100%"><br>
+        <sub><b>Recovery</b></sub>
+      </td>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_measurements.png" alt="Body Measurements" width="100%"><br>
+        <sub><b>Measurements</b></sub>
+      </td>
+      <td width="24%" align="center">
+        <img src="assets/screenshots/iOS/en-US/dark/iOS_dark_data.png" alt="Data Insights" width="100%"><br>
+        <sub><b>Data Insights</b></sub>
+      </td>
+      <td width="24%"></td>
+    </tr>
+  </table>
+</div>
+
+## Download & Install
+
+<table align="center">
+  <tr>
+    <td align="center" valign="middle" width="250">
+      <a href="https://apps.apple.com/us/app/train-libre/id6767055511">
+        <img
+          src="https://developer.apple.com/assets/elements/badges/download-on-the-app-store.svg"
+          alt="Get it on App Store"
+          width="100%"
+        />
+      </a>
+      <br><sub><b>App Store Release</b></sub>
+    </td>
+    <td width="30"></td>
+    <td align="center" valign="middle" width="250">
+      <a href="http://apps.obtainium.imranr.dev/redirect.html?r=obtainium://add/https://github.com/rfivesix/train-libre/releases">
+        <img
+          src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png"
+          alt="Get it on Obtainium"
+          width="100%"
+        />
+      </a>
+      <br><sub><b>Android (via Obtainium)</b></sub>
+    </td>
+    <td width="30"></td>
+    <td align="center" valign="middle" width="250">
+      <a href="https://startmaxing.com/fdroid/repo?fingerprint=759124FF05FDCFA070EB2475D86D79614AE4F58779E391C8AE44C4EDC7A2CFB8">
+        <img
+          src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png"
+          alt="Get it on F-Droid"
+          width="100%"
+        />
+      </a>
+      <br><sub><b>Android (via F-Droid)</b></sub>
+    </td>
+  </tr>
+</table>
+
+*Google Play release is currently not available.*
+
+## Platform Support
+
+Startmaxing is built with Flutter and supports:
+- **iOS** (Active)
+- **Android** (Active)
+
+## Key Features
+
+- **Workout Tracker:** Log sets (warm-up, failure, dropsets), routines, and session history.
+- **Calorie & Macro Tracker:** Track nutrition, hydration, and supplements with adaptive weekly guidance.
+- **Bodyweight & Recovery Analytics:** Deep insights into muscle readiness, volume trends, and body measurements.
+- **Sleep & Vitals:** Sleep Health Score across five domains, plus steps and heart-rate aggregates imported from Apple Health or Health Connect.
+- **Meal Logging, Four Ways:** Barcode, catalog search, saved templates, or the camera — barcodes are detected passively while the meal camera is open, so there is no mode to pick in advance.
+- **Next-Gen AI Meal Capture:** Capture meals from photos, dictated speech or text via BYOK (Bring Your Own Key) setup. Fully integrated with a holistic culinary anchor (`mealContext`) and a state-aware "Top-N Fuzzy Alternatives" SQLite matching system that prevents hallucinations. Always reviewable and self-repairing before saving. Self-hosted Ollama and any OpenAI-compatible endpoint are supported alongside the commercial providers.
+- **LiDAR Scale Hint:** On supported iPhones, a measured scale of the scene is handed to the model instead of a guessed plate size — the largest single source of error in estimating a portion from a photo. Switchable, and silently skipped everywhere else.
+- **Privacy & Local-First:** Data stays on device. Optional one-way health export to Apple Health and Google Health Connect.
+
+## Privacy & Philosophy
+
+- **No Ads. No Mandatory Account. No Commercial Tracking (Optional Pseudonymised Usage Statistics, off by default).**
+- **Offline-First:** Your data stays local unless you explicitly choose otherwise.
+- **Open-Source Transparency:** Trust through public code and understandable data flows.
+- **User-Controlled AI:** Optional AI features require your own API key; no data is sent to providers without opt-in.
+
+## Documentation
+
+This project features a comprehensive, modular documentation suite split by target audience and component. Use the links below to access the technical resources:
+
+### Developer Resources
+*   [Developer Overview](documentation/developer/overview.md): Technical vision, key architectural pillars, technology stack, and testing philosophy.
+*   [Architecture & SQLite Lifecycle](documentation/developer/architecture.md): Clean Architecture layering and database connection lifecycle pattern.
+*   [Data Flow & State Lifecycle](documentation/developer/data_flow_and_state.md): Reactive reads, imperative writes, subscription cancellation, and UI concurrency guards.
+*   [Localization Architecture](documentation/developer/localization_architecture.md): Offline-first relational localization and the guide for adding a new locale.
+
+### Advanced Features & Algorithmic Transparency
+*   [Smart Features Overview](documentation/features/overview.md): Overview of algorithmic features and architectural privacy invariants.
+*   [Bayesian TDEE Estimator](documentation/features/bayesian_tdee_estimator.md): Comprehensive mathematical and statistical formulation of the Kalman filter-based adaptive energy expenditure engine.
+*   [BYOK AI Meal Validation](documentation/features/byok_ai_validation.md): AI meal capture pipeline details, fuzzy validation scoring, and the 3-pass self-repair verification loop.
+*   [Meal Capture Pipeline](documentation/features/meal_capture_pipeline.md): Unified camera and passive barcode detection, voice dictation, meals as logged events, photo storage, and what leaves the device on each capture path.
+*   [Depth Scale Hint (LiDAR)](documentation/features/depth_scale_hint.md): Measured scale facts and the optional depth image, the quality gate that discards untrustworthy measurements, and the explicit non-goals.
+*   [**Native Health Sync & Export**](documentation/features/health_sync_export.md): Bidirectional vital synchronization (Steps, Sleep), outbound manual log export pipelines, SQLite-backed idempotency tracking, and fault-tolerance patterns.
+*   [Sleep Health Score Engine](documentation/features/sleep_scoring_engine.md): The five scoring domains, their curve shapes, and the soft-cap penalty logic.
+*   [Muscle Recovery & Fatigue Model](documentation/features/muscle_recovery_model.md): Volume-based recovery windows and intensity-driven fatigue extension per muscle.
+*   [Estimated 1-Rep Max Heuristic](documentation/features/intelligent_workouts.md): The Epley-based submaximal strength model behind PRs and progression.
+*   [Live Activity & Workout Session](documentation/features/live_activity_workout.md): The iOS Live Activity and Dynamic Island surface for a running workout.
+*   [iOS Home Screen Widgets](documentation/features/ios_home_screen_widgets.md): The widget family, their configuration, and the data they read.
+*   [Telemetry & Privacy Architecture](TELEMETRY.md): The complete opt-in telemetry event catalog and the anti-profiling safeguards around it.
+
+For the full interlinked documentation map, see the main [Documentation Entry Point](documentation/README.md).
+
+## Roadmap
+
+The long-term vision, future modules, and planned features are maintained in the [ROADMAP.md](ROADMAP.md) file.
+
+## Star history
+<a href="https://www.star-history.com/?repos=rfivesix%2Ftrain-libre&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=rfivesix/train-libre&type=date&theme=dark&legend=top-left&sealed_token=uCVD0jnyfrvzC_57pRktWEv0SpKUe4VNur4zd9E3wQ7YcN2pCR_Ht8P12saj1W0LcF5WhxY4Im2Xh2nwL6nsGkoRtL3gbZmvMLCpYsJV9DSJDQLjyFT4hKgjHduLNHyXCO6ly3W4yTpRhNpdCyMeqNAS3BXWw0tkdmOdoagdmQoHAKTfcTWu9gaH-arX" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=rfivesix/train-libre&type=date&legend=top-left&sealed_token=uCVD0jnyfrvzC_57pRktWEv0SpKUe4VNur4zd9E3wQ7YcN2pCR_Ht8P12saj1W0LcF5WhxY4Im2Xh2nwL6nsGkoRtL3gbZmvMLCpYsJV9DSJDQLjyFT4hKgjHduLNHyXCO6ly3W4yTpRhNpdCyMeqNAS3BXWw0tkdmOdoagdmQoHAKTfcTWu9gaH-arX" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=rfivesix/train-libre&type=date&legend=top-left&sealed_token=uCVD0jnyfrvzC_57pRktWEv0SpKUe4VNur4zd9E3wQ7YcN2pCR_Ht8P12saj1W0LcF5WhxY4Im2Xh2nwL6nsGkoRtL3gbZmvMLCpYsJV9DSJDQLjyFT4hKgjHduLNHyXCO6ly3W4yTpRhNpdCyMeqNAS3BXWw0tkdmOdoagdmQoHAKTfcTWu9gaH-arX" />
+ </picture>
+</a>
+
+## Credits
+
+- **[Open Food Facts](https://openfoodfacts.org/)** for food database coverage.
+- **[OpenExerciseDB](https://github.com/rfivesix/OpenExerciseDB)** for the exercise catalog.
+- **[wger](https://github.com/wger-project/wger)** for the upstream exercise data OpenExerciseDB was built from.
+
+## License
+
+The application is licensed under [GPL-3.0](LICENSE).
+
+The bundled exercise catalog is not. Exercise data comes from
+[OpenExerciseDB](https://github.com/rfivesix/OpenExerciseDB), licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), derived in part
+from the [wger project](https://wger.de). Individual records keep their original
+upstream licence and author, listed in
+[ATTRIBUTION.md](https://github.com/rfivesix/OpenExerciseDB/blob/main/ATTRIBUTION.md).
+
+ShareAlike travels with the data, not with this repository's code: redistributing
+the catalog — or a database derived from it — means passing on the same licence
+and the same credit. Food data from Open Food Facts is separately licensed under
+the [ODbL](https://opendatacommons.org/licenses/odbl/).

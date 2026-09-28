@@ -1,0 +1,57 @@
+# What's New - fr-FR
+
+<!--
+  Source unique pour la section « Nouveautés » dans l'app et les notes de version
+  de l'App Store. Format : voir metadata/whats_new/README.md. Version la plus
+  récente en premier. Ensuite : python3 script/build_whats_new.py --write --sync-store
+-->
+
+## 1.3.0 (2026-09-07)
+
+{dumbbell} Superséries : regroupe des exercices de tes programmes en superséries, trisets ou groupes plus larges. Pendant la séance, tu alternes entre eux tour après tour, et le temps de repos ne démarre qu'après le dernier exercice d'un tour.
+
+{timer} Les bons champs pour chaque exercice : note la durée d'une planche, les répétitions et le lest éventuel des tractions, ou l'assistance des exercices assistés. Les valeurs de la dernière séance et les graphiques s'adaptent aussi.
+
+{layout_grid} Un catalogue d'exercices enrichi : le catalogue utilise désormais OpenExerciseDB, avec des informations plus précises sur les muscles et les mouvements et des noms dans la langue de ton app. Filtre par matériel, difficulté et autres caractéristiques, y compris pendant la création de tes programmes.
+
+{activity} Enregistre ton poids depuis le journal : note ton poids dans la nouvelle carte sous les compléments, avec une règle fluide en kilogrammes ou en livres. Ton historique de mesures s'ouvre au même endroit.
+
+{chart_line} Une progression mieux représentée : pour les exercices au poids du corps, le volume d'entraînement et les records de force tiennent compte de ton poids enregistré, le lest s'ajoute à la charge et l'assistance s'en déduit. Les étirements et la mobilité ne comptent plus comme des séries de musculation.
+
+## 1.2.1 (2026-09-01)
+
+{utensils} Recommandations de macronutriments améliorées : le calcul adaptatif répartit désormais les lipides et les glucides de manière plus équilibrée selon ton poids corporel et ton objectif.
+
+{bug} Corrections d'erreurs : correction de légers soucis liés au suivi de la caféine dans le journal et amélioration des transitions et animations de cartes.
+
+## 1.2.0 (2026-08-30)
+
+{camera} Enregistrer un repas à partir d'une photo : vise ton assiette et l'IA en fait des aliments distincts, avec quantités, calories et macros - tout reste corrigeable avant l'enregistrement. Les produits emballés sont reconnus par leur code-barres dans la même vue, les iPhone équipés du LiDAR mesurent la portion au lieu de la deviner, et le bouton micro permet d'ajouter ce qu'une photo ne montre pas.
+
+{utensils} Un journal plus lisible : un repas scanné reste une seule entrée avec sa photo et se déplie sur ses ingrédients. Les entrées sont triées par calories, les plus élevées d'abord.
+
+{dumbbell} Plus de tes entraînements : garde jusqu'à 4 photos par séance, et la barre au-dessus de la navigation indique en permanence si tu travailles ou récupères et quel exercice arrive ensuite. Un appui fait grandir l'entraînement depuis la barre.
+
+{cloud} Tes photos dans la sauvegarde iCloud : la sauvegarde automatique emporte désormais les photos de tes repas et de tes entraînements. La restauration ne demande plus de redémarrage et conserve la sauvegarde précédente comme copie de secours.
+
+{sparkles} Une utilisation plus fluide : les cartes s'agrandissent en plein écran au lieu de basculer d'un coup, les chiffres défilent jusqu'à leur valeur, et les exercices supprimés se replient en douceur au lieu de disparaître brusquement.
+
+## 1.1.1 (2026-08-12)
+
+{layout_grid} Widgets d'écran d'accueil sur Android : la famille de widgets arrive sur Android - ta dernière séance avec sa carte musculaire, la récupération musculaire, tes pas des 7 derniers jours, tes mensurations, la nutrition du jour et les actions rapides. Ajoute-les depuis le sélecteur de widgets de ton lanceur ; nutrition, mensurations et actions rapides se reconfigurent à tout moment.
+
+{activity} Ta séance en cours dans les notifications : une séance en cours s'affiche désormais dans tes notifications avec le compte à rebours de repos, et sur Android 16 elle devient une Live Update avec une pastille dans la barre d'état. Valider une série, ajouter ou retirer 15 secondes et passer le repos se font sur place, sans ouvrir l'app.
+
+{zap} Tuiles des réglages rapides : les sept actions rapides - scanner de code-barres, capture de repas par IA, démarrer une séance, ajouter de l'eau, enregistrer un complément, ajouter une mensuration et ajouter un aliment - sont maintenant disponibles comme tuiles dans tes réglages rapides.
+
+## 1.1.0 (2026-08-12)
+
+{activity} Activité en direct et Dynamic Island : suis ta séance en cours directement depuis l'écran verrouillé et la Dynamic Island - exercice actuel, série, charge et compte à rebours de repos, sans déverrouiller ton téléphone. Tu peux prolonger ou passer le repos sur place.
+
+{layout_grid} Widgets pour l'écran d'accueil et l'écran verrouillé : de nouveaux widgets pour ta dernière séance, la récupération musculaire, tes pas des 7 derniers jours, tes mensurations et la nutrition du jour. Ajoute-les et vois tout d'un coup d'œil.
+
+{mic} Siri, Raccourcis et bouton Action : scanner de code-barres, capture de repas par IA, démarrer une séance, ajouter de l'eau, enregistrer un complément, ajouter une mensuration et ajouter un aliment sont désormais disponibles comme raccourcis, boutons du centre de contrôle et pour le bouton Action.
+
+{zap} Mises à jour de catalogue plus rapides : l'écran de mise à jour de la base de données ne bloque plus juste avant la fin - l'étape lente derrière prend maintenant quelques millisecondes au lieu d'environ 20 secondes.
+
+{dumbbell} Directement à ta prochaine série : à l'ouverture d'une séance en cours, l'app défile directement jusqu'à l'exercice contenant la prochaine série ouverte.

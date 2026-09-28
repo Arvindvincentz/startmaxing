@@ -1,0 +1,845 @@
+part of '../ai_service.dart';
+
+extension AiNetwork on AiService {
+  /// Strips OpenAI's `-YYYY-MM-DD` snapshot suffix so `gpt-5.4-2026-03-01` and
+  /// `gpt-5.4` collapse into one entry.
+  ///
+  /// Deliberately not anchored on `gpt-`: the o-series and every future naming
+  /// scheme get dated snapshots too, and anchoring on today's family prefix is
+  /// how the list ends up frozen at one generation.
+  String _normalizeOpenAiModelId(String modelId) {
+    final lower = modelId.toLowerCase();
+    final match =
+        RegExp(r'^([a-z0-9.\-]+?)-\d{4}-\d{2}-\d{2}$').firstMatch(lower);
+    if (match != null) return match.group(1)!;
+    return modelId;
+  }
+
+  String _normalizeGeminiModelId(String modelId) {
+    if (modelId.startsWith('models/')) {
+      return modelId.substring('models/'.length);
+    }
+    return modelId;
+  }
+
+  /// Chooses between the legacy `max_tokens` and the newer
+  /// `max_completion_tokens` request parameter.
+  ///
+  /// For OpenAI the default is inverted on purpose: `max_completion_tokens` is
+  /// what every model since gpt-5 and the o-series expects, so an unknown
+  /// (read: newly released) id gets the modern parameter and only the two
+  /// known-legacy families opt out. An allow-list of new names would have to be
+  /// edited on every release day; this list only grows when OpenAI *retires*
+  /// something.
+  ///
+  /// Other providers reaching this method — Ollama and custom OpenAI-compatible
+  /// servers — keep `max_tokens`, which is what llama.cpp, vLLM and friends
+  /// actually implement.
+  Map<String, dynamic> _openAiTokenParams(
+    String modelId, {
+    AiProvider provider = AiProvider.openai,
+  }) {
+    final id = modelId.toLowerCase();
+    if (provider != AiProvider.openai) {
+      return const {'max_tokens': 2000};
+    }
+    final isLegacyFamily = id.startsWith('gpt-3') ||
+        id.startsWith('gpt-4') ||
+        id.startsWith('text-') ||
+        id.startsWith('davinci') ||
+        id.startsWith('babbage');
+    if (isLegacyFamily) return const {'max_tokens': 2000};
+    return const {'max_completion_tokens': 2000};
+  }
+
+  String? _extractProviderErrorMessage(String body) {
+    try {
+      final json = jsonDecode(body) as Map<String, dynamic>;
+      final error = json['error'];
+      if (error is Map<String, dynamic>) {
+        final message = error['message'] as String?;
+        if (message != null && message.trim().isNotEmpty) {
+          return message.trim();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  List<String> _geminiModelCandidates(String model) {
+    final normalized = _normalizeGeminiModelId(model);
+    final candidates = <String>[];
+
+    // Priority mappings for aliases and known names
+    const aliasFallbacks = <String, List<String>>{
+      'gemini-flash-latest': ['gemini-3.6-flash', 'gemini-3.6-pro', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+      'gemini-pro-latest': ['gemini-3.6-pro', 'gemini-3.6-flash', 'gemini-2.5-pro'],
+      'gemini-flash-lite-latest': ['gemini-3.6-flash', 'gemini-2.5-flash'],
+      'gemini-2.0-flash': ['gemini-3.6-flash', 'gemini-3.6-pro', 'gemini-2.5-flash'],
+      'gemini-1.5-flash': ['gemini-3.6-flash', 'gemini-2.5-flash'],
+      'gemini-1.5-pro': ['gemini-3.6-pro', 'gemini-2.5-pro'],
+      'gemini-3.7-flash': ['gemini-3.6-flash', 'gemini-2.5-flash'],
+    };
+
+    final mapped = aliasFallbacks[normalized];
+    if (mapped != null) {
+      candidates.addAll(mapped);
+    } else {
+      candidates.add(normalized);
+    }
+
+    if (normalized.endsWith('-latest')) {
+      candidates.add(normalized.replaceFirst(RegExp(r'-latest$'), ''));
+    }
+
+    // Always append proven multimodal production models
+    candidates.addAll([
+      'gemini-3.6-flash',
+      'gemini-3.6-pro',
+      'gemini-3.5-flash',
+      'gemini-3.5-pro',
+      'gemini-3-flash',
+      'gemini-3-pro',
+      'gemini-2.5-flash',
+      'gemini-2.5-pro',
+    ]);
+
+    return candidates.toSet().toList(growable: false);
+  }
+
+  Future<http.Response> _postGeminiGenerateContent({
+    required String apiKey,
+    required String model,
+    required String body,
+  }) async {
+    http.Response? lastResponse;
+    final candidateList = _geminiModelCandidates(model).toList();
+
+    // Dynamically discover models supported by the user's API key
+    try {
+      final liveModels = await _loadGeminiModels(apiKey);
+      if (liveModels.ids != null && liveModels.ids!.isNotEmpty) {
+        final sortedLive = liveModels.ids!.toList();
+        sortedLive.sort((a, b) {
+          final scoreA = _providerModelScore(AiProvider.gemini, a);
+          final scoreB = _providerModelScore(AiProvider.gemini, b);
+          return scoreB.compareTo(scoreA);
+        });
+        final insertIndex = candidateList.isNotEmpty ? 1 : 0;
+        candidateList.insertAll(insertIndex, sortedLive);
+      }
+    } catch (_) {}
+
+    final candidates = candidateList.toSet().toList(growable: false);
+    final errors = <String>[];
+
+    // All modern Gemini models are hosted on v1beta
+    for (final candidate in candidates) {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent?key=$apiKey',
+      );
+      final timeoutSeconds = await getAiTimeoutSeconds();
+
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final response = await http
+              .post(
+                uri,
+                headers: {'Content-Type': 'application/json'},
+                body: body,
+              )
+              .timeout(Duration(seconds: timeoutSeconds));
+
+          if (response.statusCode == 200) return response;
+          lastResponse = response;
+
+          final message = _extractProviderErrorMessage(response.body) ??
+              'Status ${response.statusCode}';
+
+          final isHighDemand = response.statusCode == 503 ||
+              message.toLowerCase().contains('high demand') ||
+              message.toLowerCase().contains('spikes in demand');
+
+          if (isHighDemand && attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 1200));
+            continue;
+          }
+
+          errors.add('$candidate: $message');
+
+          if (response.statusCode == 401 || response.statusCode == 403) {
+            return response;
+          }
+          break;
+        } catch (e) {
+          errors.add('$candidate: $e');
+          break;
+        }
+      }
+    }
+
+    if (lastResponse != null && errors.isNotEmpty) {
+      return http.Response(
+        jsonEncode({
+          'error': {
+            'message': errors.join('; '),
+          }
+        }),
+        lastResponse.statusCode,
+      );
+    }
+
+    return lastResponse ??
+        http.Response(
+          '{"error":{"message":"Gemini request failed before any response was received."}}',
+          400,
+        );
+  }
+
+  Future<String> _callAnthropicRaw(
+    String apiKey,
+    String model,
+    String userContent,
+    List<String> imagesBase64, {
+    required String systemPrompt,
+    double temperature = 0.3,
+  }) async {
+    final content = <Map<String, dynamic>>[];
+    for (final img64 in imagesBase64) {
+      content.add({
+        'type': 'image',
+        'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': img64},
+      });
+    }
+    content.add({'type': 'text', 'text': userContent});
+
+    final body = jsonEncode({
+      'model': model,
+      'system': systemPrompt,
+      'max_tokens': 2000,
+      'temperature': temperature,
+      'messages': [
+        {'role': 'user', 'content': content},
+      ],
+    });
+
+    try {
+      final timeoutSeconds = await getAiTimeoutSeconds();
+      final response = await http
+          .post(
+            Uri.parse('https://api.anthropic.com/v1/messages'),
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': apiKey,
+              'anthropic-version': '2023-06-01',
+            },
+            body: body,
+          )
+          .timeout(Duration(seconds: timeoutSeconds));
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const AiAuthException();
+      }
+      if (response.statusCode == 429) throw const AiRateLimitException();
+      if (response.statusCode != 200) {
+        throw AiNetworkException('API returned status ${response.statusCode}');
+      }
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final contentList = json['content'] as List<dynamic>?;
+      if (contentList == null || contentList.isEmpty) {
+        throw const AiParseException();
+      }
+      final textPart = contentList.cast<Map<String, dynamic>>().firstWhere(
+          (e) => e['type'] == 'text',
+          orElse: () => <String, dynamic>{});
+      final text = textPart['text'] as String?;
+      if (text == null || text.isEmpty) throw const AiParseException();
+      return text;
+    } on SocketException {
+      throw const AiNetworkException();
+    } catch (e) {
+      if (e is AiServiceException) rethrow;
+      throw AiNetworkException('Request failed: $e');
+    }
+  }
+
+  Future<String> _callMistralRaw(
+    String apiKey,
+    String model,
+    String userContent,
+    List<String> imagesBase64, {
+    required String systemPrompt,
+    double temperature = 0.3,
+  }) {
+    return _callOpenAiCompatibleRaw(
+      endpoint: 'https://api.mistral.ai/v1/chat/completions',
+      authHeader: 'Bearer $apiKey',
+      model: model,
+      userContent: userContent,
+      imagesBase64: imagesBase64,
+      systemPrompt: systemPrompt,
+      temperature: temperature,
+    );
+  }
+
+  Future<String> _callXaiRaw(
+    String apiKey,
+    String model,
+    String userContent,
+    List<String> imagesBase64, {
+    required String systemPrompt,
+    double temperature = 0.3,
+  }) {
+    return _callOpenAiCompatibleRaw(
+      endpoint: 'https://api.x.ai/v1/chat/completions',
+      authHeader: 'Bearer $apiKey',
+      model: model,
+      userContent: userContent,
+      imagesBase64: imagesBase64,
+      systemPrompt: systemPrompt,
+      temperature: temperature,
+    );
+  }
+
+  Future<String> _callOpenAiCompatibleRaw({
+    required String endpoint,
+    required String authHeader,
+    required String model,
+    required String userContent,
+    required List<String> imagesBase64,
+    required String systemPrompt,
+    double temperature = 0.3,
+  }) async {
+    final contentParts = <Map<String, dynamic>>[];
+    for (final img64 in imagesBase64) {
+      contentParts.add({
+        'type': 'image_url',
+        'image_url': {'url': 'data:image/jpeg;base64,$img64', 'detail': 'low'},
+      });
+    }
+    contentParts.add({'type': 'text', 'text': userContent});
+
+    final body = jsonEncode({
+      'model': model,
+      'messages': [
+        {'role': 'system', 'content': systemPrompt},
+        {'role': 'user', 'content': contentParts},
+      ],
+      'max_tokens': 2000,
+      'temperature': temperature,
+    });
+
+    try {
+      final timeoutSeconds = await getAiTimeoutSeconds();
+      final response = await http
+          .post(
+            Uri.parse(endpoint),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': authHeader,
+            },
+            body: body,
+          )
+          .timeout(Duration(seconds: timeoutSeconds));
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const AiAuthException();
+      }
+      if (response.statusCode == 429) throw const AiRateLimitException();
+      if (response.statusCode != 200) {
+        throw AiNetworkException('API returned status ${response.statusCode}');
+      }
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final choices = json['choices'] as List<dynamic>?;
+      if (choices == null || choices.isEmpty) throw const AiParseException();
+      return choices[0]['message']['content'] as String? ?? '';
+    } on SocketException {
+      throw const AiNetworkException();
+    } catch (e) {
+      if (e is AiServiceException) rethrow;
+      throw AiNetworkException('Request failed: $e');
+    }
+  }
+
+  /// Model ids that are chat-capable in principle.
+  ///
+  /// This is an *exclusion* list of modalities, never an allow-list of names.
+  /// A prefix allow-list (`gpt-`, `grok-`, …) silently drops whole lineages —
+  /// that is how OpenAI's o-series disappeared from the picker — and it drops
+  /// every future naming scheme by construction. So: let everything through
+  /// except what plainly cannot answer a chat/completions call with a photo
+  /// attached.
+  static const List<String> _nonChatModalityTokens = <String>[
+    // Embeddings / retrieval
+    'embedding', 'embed', 'rerank',
+    // Speech
+    'audio', 'tts', 'whisper', 'transcribe', 'transcription', 'speech',
+    'voxtral', 'asr', 'voice',
+    // Image and video generation
+    'image', 'imagen', 'imagine', 'dall-e', 'dalle', 'video', 'sora',
+    // Document processing
+    'ocr',
+    // Safety classifiers
+    'moderation', 'guard',
+    // Not a chat/completions shape at all
+    'realtime',
+  ];
+
+  /// Per-provider extras: models that *are* text models but do not belong in a
+  /// meal-photo picker, either because they need a different endpoint or
+  /// because they are single-purpose (code).
+  static const Map<AiProvider, List<String>> _providerExcludedTokens =
+      <AiProvider, List<String>>{
+    AiProvider.openai: <String>[
+      'codex', // code-only
+      'deep-research', // async research endpoint, not chat/completions
+      'computer-use', // needs the tool-use loop
+      'search', // server-side web search; also refuses `temperature`
+    ],
+    AiProvider.gemini: <String>[
+      'aqa', // attributed-question-answering endpoint
+      'learnlm', // experimental education tuning
+    ],
+    AiProvider.mistral: <String>[
+      'codestral',
+      'devstral',
+      'leanstral',
+    ],
+  };
+
+  bool _isChatCapableModelId(AiProvider provider, String modelId) {
+    if (modelId.isEmpty) return false;
+    final id = modelId.toLowerCase();
+    for (final token in _nonChatModalityTokens) {
+      if (id.contains(token)) return false;
+    }
+    for (final token in _providerExcludedTokens[provider] ?? const <String>[]) {
+      if (id.contains(token)) return false;
+    }
+    return true;
+  }
+
+  /// One GET against a provider's model-listing endpoint, with every failure
+  /// mode named rather than swallowed.
+  ///
+  /// The old `catch (_) { return null; }` here is what made a wrong key, a
+  /// timeout and a rate limit all look identical to the settings screen — and
+  /// identical to "this provider genuinely has three models".
+  Future<AiModelIdsFetch> _fetchModelIds({
+    required Uri uri,
+    Map<String, String>? headers,
+    required Set<String> Function(Map<String, dynamic> json) parse,
+  }) async {
+    http.Response response;
+    try {
+      final timeoutSeconds = await getAiTimeoutSeconds();
+      response = await _httpGet(uri, headers: headers)
+          .timeout(Duration(seconds: timeoutSeconds));
+    } on TimeoutException {
+      return const AiModelIdsFetch.failure(
+        AiModelListError(AiModelListErrorKind.timeout),
+      );
+    } on SocketException catch (e) {
+      return AiModelIdsFetch.failure(
+        AiModelListError(
+          AiModelListErrorKind.network,
+          providerMessage: e.message.isEmpty ? null : e.message,
+        ),
+      );
+    } on http.ClientException catch (e) {
+      return AiModelIdsFetch.failure(
+        AiModelListError(
+          AiModelListErrorKind.network,
+          providerMessage: e.message.isEmpty ? null : e.message,
+        ),
+      );
+    } catch (e) {
+      return AiModelIdsFetch.failure(
+        AiModelListError(
+          AiModelListErrorKind.network,
+          providerMessage: e.toString(),
+        ),
+      );
+    }
+
+    final status = response.statusCode;
+    if (status != 200) {
+      final providerMessage = _extractProviderErrorMessage(response.body);
+      final kind = switch (status) {
+        401 || 403 => AiModelListErrorKind.auth,
+        429 => AiModelListErrorKind.rateLimit,
+        _ => AiModelListErrorKind.http,
+      };
+      return AiModelIdsFetch.failure(
+        AiModelListError(
+          kind,
+          statusCode: status,
+          providerMessage: providerMessage,
+        ),
+      );
+    }
+
+    try {
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      return AiModelIdsFetch.success(parse(json));
+    } catch (e) {
+      return AiModelIdsFetch.failure(
+        AiModelListError(
+          AiModelListErrorKind.response,
+          statusCode: status,
+          providerMessage: e.toString(),
+        ),
+      );
+    }
+  }
+
+  Future<AiModelIdsFetch> _loadDynamicModelIds(AiProvider provider) async {
+    if (_dynamicModelIdsLoader != null) {
+      final ids = await _dynamicModelIdsLoader!(provider);
+      if (ids == null) {
+        return const AiModelIdsFetch.failure(
+          AiModelListError(AiModelListErrorKind.unsupported),
+        );
+      }
+      return AiModelIdsFetch.success(ids);
+    }
+    final meta = getProviderMetadata(provider);
+    if (!meta.supportsDynamicModelLoading) {
+      return const AiModelIdsFetch.failure(
+        AiModelListError(AiModelListErrorKind.unsupported),
+      );
+    }
+    final apiKey = await getApiKey(provider);
+    if (apiKey == null || apiKey.isEmpty) {
+      return const AiModelIdsFetch.failure(
+        AiModelListError(AiModelListErrorKind.missingKey),
+      );
+    }
+
+    switch (provider) {
+      case AiProvider.openai:
+        return _loadOpenAiModels(apiKey);
+      case AiProvider.gemini:
+        return _loadGeminiModels(apiKey);
+      case AiProvider.mistral:
+        return _loadMistralModels(apiKey);
+      case AiProvider.xai:
+        return _loadXaiModels(apiKey);
+      case AiProvider.anthropic:
+        return _loadAnthropicModels(apiKey);
+      case AiProvider.ollama:
+      case AiProvider.custom:
+      case AiProvider.lookMaxxingNative:
+        return const AiModelIdsFetch.failure(
+          AiModelListError(AiModelListErrorKind.unsupported),
+        );
+    }
+  }
+
+  /// The `data: [{id: …}]` shape OpenAI, Mistral and xAI all share.
+  Set<String> _parseOpenAiStyleIds(
+    Map<String, dynamic> json,
+    AiProvider provider, {
+    String Function(String id)? normalize,
+  }) {
+    final data = json['data'] as List<dynamic>? ?? const [];
+    return data
+        .map((e) => (e as Map<String, dynamic>)['id'] as String? ?? '')
+        .where((id) => _isChatCapableModelId(provider, id))
+        .map((id) => normalize?.call(id) ?? id)
+        .toSet();
+  }
+
+  Future<AiModelIdsFetch> _loadOpenAiModels(String apiKey) {
+    return _fetchModelIds(
+      uri: Uri.parse('https://api.openai.com/v1/models'),
+      headers: {'Authorization': 'Bearer $apiKey'},
+      parse: (json) => _parseOpenAiStyleIds(
+        json,
+        AiProvider.openai,
+        normalize: _normalizeOpenAiModelId,
+      ),
+    );
+  }
+
+  Future<AiModelIdsFetch> _loadGeminiModels(String apiKey) {
+    return _fetchModelIds(
+      uri: Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey',
+      ),
+      parse: (json) {
+        final data = json['models'] as List<dynamic>? ?? const [];
+        return data
+            .map((e) => e as Map<String, dynamic>)
+            // A real capability flag from the API, not a guess from the name.
+            .where(
+              (model) =>
+                  (model['supportedGenerationMethods'] as List<dynamic>? ??
+                          const [])
+                      .contains('generateContent'),
+            )
+            .map((model) => model['name'] as String? ?? '')
+            .where((n) => n.startsWith('models/'))
+            .map((n) => n.substring('models/'.length))
+            // Brand filter, not a version filter: the endpoint also serves the
+            // open Gemma weights, whose vision support is inconsistent. It says
+            // nothing about which Gemini generation is allowed.
+            .where((id) => id.contains('gemini'))
+            .where((id) => _isChatCapableModelId(AiProvider.gemini, id))
+            .toSet();
+      },
+    );
+  }
+
+  Future<AiModelIdsFetch> _loadMistralModels(String apiKey) {
+    return _fetchModelIds(
+      uri: Uri.parse('https://api.mistral.ai/v1/models'),
+      headers: {'Authorization': 'Bearer $apiKey'},
+      parse: (json) => _parseOpenAiStyleIds(json, AiProvider.mistral),
+    );
+  }
+
+  Future<AiModelIdsFetch> _loadXaiModels(String apiKey) {
+    return _fetchModelIds(
+      uri: Uri.parse('https://api.x.ai/v1/models'),
+      headers: {'Authorization': 'Bearer $apiKey'},
+      parse: (json) => _parseOpenAiStyleIds(json, AiProvider.xai),
+    );
+  }
+
+  Future<AiModelIdsFetch> _loadAnthropicModels(String apiKey) {
+    return _fetchModelIds(
+      uri: Uri.parse('https://api.anthropic.com/v1/models'),
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      parse: (json) {
+        final data = json['data'] as List<dynamic>? ?? const [];
+        return data
+            .map((e) => e as Map<String, dynamic>)
+            // Drop only models the API *explicitly* reports as text-only.
+            // Treating a missing `capabilities` block as "no vision" would
+            // empty the entire list the day Anthropic reshapes that payload —
+            // and an empty list is indistinguishable from a failed request.
+            .where((model) {
+              final capabilities =
+                  model['capabilities'] as Map<String, dynamic>?;
+              final imageInput =
+                  capabilities?['image_input'] as Map<String, dynamic>?;
+              return imageInput?['supported'] != false;
+            })
+            .map((model) => model['id'] as String? ?? '')
+            .where((id) => _isChatCapableModelId(AiProvider.anthropic, id))
+            .toSet();
+      },
+    );
+  }
+
+  bool _openAiSupportsCustomTemperature(
+    String modelId, {
+    AiProvider provider = AiProvider.openai,
+  }) {
+    if (provider != AiProvider.openai) return true;
+    final id = modelId.toLowerCase();
+    // OpenAI reasoning and fixed-temperature model families refuse custom temperature:
+    // - o-series: o1, o3, o4, etc.
+    // - gpt-5.6+ and specialized variants: -luna, -terra, -sol
+    // - reasoning / thinking variants
+    final isFixedTemperature = id.startsWith('o1') ||
+        id.startsWith('o3') ||
+        id.startsWith('o4') ||
+        id.contains('-luna') ||
+        id.contains('-terra') ||
+        id.contains('-sol') ||
+        id.contains('reasoning') ||
+        id.contains('thinking');
+    return !isFixedTemperature;
+  }
+
+  Future<String> _callOpenAiRaw(
+    String apiKey,
+    String model,
+    String userContent,
+    List<String> imagesBase64, {
+    required String systemPrompt,
+    double temperature = 0.3,
+    String? baseUrlOverride,
+    AiProvider provider = AiProvider.openai,
+  }) async {
+    final effectiveModel = _normalizeOpenAiModelId(model);
+    final contentParts = <Map<String, dynamic>>[];
+    for (final img64 in imagesBase64) {
+      contentParts.add({
+        'type': 'image_url',
+        'image_url': {'url': 'data:image/jpeg;base64,$img64', 'detail': 'low'},
+      });
+    }
+    contentParts.add({'type': 'text', 'text': userContent});
+
+    final sendTemperature =
+        _openAiSupportsCustomTemperature(effectiveModel, provider: provider);
+
+    final requestMap = <String, dynamic>{
+      'model': effectiveModel,
+      'messages': [
+        {'role': 'system', 'content': systemPrompt},
+        {'role': 'user', 'content': contentParts},
+      ],
+      ..._openAiTokenParams(effectiveModel, provider: provider),
+      if (sendTemperature) 'temperature': temperature,
+    };
+
+    final body = jsonEncode(requestMap);
+
+    final endpoint = baseUrlOverride != null && baseUrlOverride.isNotEmpty
+        ? '${baseUrlOverride.replaceAll(RegExp(r'/+$'), '')}/chat/completions'
+        : 'https://api.openai.com/v1/chat/completions';
+
+    final headers = {
+      'Content-Type': 'application/json',
+      if (apiKey.isNotEmpty) 'Authorization': 'Bearer $apiKey',
+    };
+
+    try {
+      final timeoutSeconds = await getAiTimeoutSeconds();
+      var response = await http
+          .post(
+            Uri.parse(endpoint),
+            headers: headers,
+            body: body,
+          )
+          .timeout(Duration(seconds: timeoutSeconds));
+
+      // Automatic fallback retry for any model rejecting custom temperature
+      if (response.statusCode == 400 && requestMap.containsKey('temperature')) {
+        final message = _extractProviderErrorMessage(response.body);
+        if (message != null && message.toLowerCase().contains('temperature')) {
+          final retryMap = Map<String, dynamic>.from(requestMap)
+            ..remove('temperature');
+          response = await http
+              .post(
+                Uri.parse(endpoint),
+                headers: headers,
+                body: jsonEncode(retryMap),
+              )
+              .timeout(Duration(seconds: timeoutSeconds));
+        }
+      }
+
+      if (response.statusCode == 401) throw const AiAuthException();
+      if (response.statusCode == 429) throw const AiRateLimitException();
+      if (response.statusCode != 200) {
+        final message = _extractProviderErrorMessage(response.body);
+        throw AiNetworkException(
+          message != null
+              ? 'API returned status ${response.statusCode}: $message'
+              : 'API returned status ${response.statusCode}',
+        );
+      }
+
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final choices = json['choices'] as List<dynamic>?;
+      if (choices == null || choices.isEmpty) throw const AiParseException();
+      return choices[0]['message']['content'] as String? ?? '';
+    } on SocketException catch (e) {
+      if (provider == AiProvider.ollama) {
+        throw const AiNetworkException(
+          'Ollama is offline. Please make sure the Ollama server is running at http://localhost:11434',
+        );
+      } else if (provider == AiProvider.custom) {
+        throw const AiNetworkException(
+          'Custom AI provider is offline. Please verify your Base URL and server status.',
+        );
+      }
+      throw AiNetworkException('Network error: ${e.message}');
+    } catch (e) {
+      if (e is AiServiceException) rethrow;
+      final errStr = e.toString().toLowerCase();
+      if (errStr.contains('connection refused') ||
+          errStr.contains('connection timed out')) {
+        if (provider == AiProvider.ollama) {
+          throw const AiNetworkException(
+            'Ollama is offline. Please make sure the Ollama server is running at http://localhost:11434',
+          );
+        } else if (provider == AiProvider.custom) {
+          throw const AiNetworkException(
+            'Custom AI provider is offline. Please verify your Base URL and server status.',
+          );
+        }
+      }
+      throw AiNetworkException('Request failed: $e');
+    }
+  }
+
+  Future<String> _callGeminiRaw(
+    String apiKey,
+    String model,
+    String userContent,
+    List<String> imagesBase64, {
+    required String systemPrompt,
+    double temperature = 0.3,
+  }) async {
+    final parts = <Map<String, dynamic>>[];
+    for (final img64 in imagesBase64) {
+      parts.add({
+        'inline_data': {'mime_type': 'image/jpeg', 'data': img64},
+      });
+    }
+    parts.add({'text': '$systemPrompt\n\n$userContent'});
+
+    final body = jsonEncode({
+      'contents': [
+        {'parts': parts},
+      ],
+      'generationConfig': {
+        'temperature': temperature,
+        'maxOutputTokens': 8192,
+      },
+    });
+
+    try {
+      final response = await _postGeminiGenerateContent(
+        apiKey: apiKey,
+        model: model,
+        body: body,
+      );
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const AiAuthException();
+      }
+      if (response.statusCode == 429) throw const AiRateLimitException();
+      if (response.statusCode != 200) {
+        final message = _extractProviderErrorMessage(response.body);
+        throw AiNetworkException(
+          message != null
+              ? 'API returned status ${response.statusCode}: $message'
+              : 'API returned status ${response.statusCode}',
+        );
+      }
+
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      final candidates = json['candidates'] as List<dynamic>?;
+      if (candidates == null || candidates.isEmpty) {
+        throw const AiParseException();
+      }
+      final content = candidates[0]['content'] as Map<String, dynamic>?;
+      final allParts = content?['parts'] as List<dynamic>?;
+      if (allParts == null || allParts.isEmpty) throw const AiParseException();
+
+      final buffer = StringBuffer();
+      for (final p in allParts) {
+        final partMap = p as Map<String, dynamic>;
+        if (partMap.containsKey('thought') && partMap['thought'] == true) {
+          continue;
+        }
+        if (partMap.containsKey('text')) {
+          buffer.write(partMap['text'] as String);
+        }
+      }
+      return buffer.toString();
+    } on SocketException {
+      throw const AiNetworkException();
+    } catch (e) {
+      if (e is AiServiceException) rethrow;
+      throw AiNetworkException('Request failed: $e');
+    }
+  }
+}

@@ -1,0 +1,159 @@
+name: train_libre
+description: "Startmaxing is a modern, privacy-first fitness and nutrition
+  tracking app. Offline-first, no cloud dependency, built with Flutter."
+publish_to: "none"
+version: 1.3.0+1003005
+environment:
+  sdk: ">=3.0.0 <4.0.0" # Adjusted for modern SDKs
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # DOC: Added for localization (multilingual support)
+  flutter_localizations:
+    sdk: flutter
+  intl: ^0.20.3 # Updated for Flutter 3.47.2 compatibility.
+
+  # DOC: Added for the SQLite database
+  sqflite: ^2.4.3
+  path: ^1.8.3
+
+  # cupertino_icons: ^1.0.8
+  flutter_gen: ^5.14.1
+  shared_preferences: ^2.2.3
+  dynamic_color: ^1.9.0 # 2.x switches to package:material_ui, whose ColorScheme/MaterialApp
+  # are distinct types from package:flutter/material.dart. Moving up means
+  # migrating every material.dart import in the app first.
+  url_launcher: ^6.2.6
+  path_provider: ^2.1.6
+  file_picker: ^12.1.2 # 12.1 returns List<PlatformFile> from pickFiles, not FilePickerResult?
+  share_plus: ^13.2.1
+  fl_chart: ^1.1.0
+  flutter_svg: ^2.3.0
+  vibration: ^3.2.0
+  csv: ^8.0.0
+  provider: ^6.1.5+1
+  google_fonts: ^8.2.1
+  package_info_plus: ^10.2.1 # or the latest version
+  # Device model for the performance section of the feedback report: "9.7% jank"
+  # is far less useful without knowing which iPhone produced it.
+  device_info_plus: ^13.2.0
+  image_picker: ^1.2.2
+  cryptography: ^2.7.0
+  table_calendar: ^3.2.0
+
+  mime: ^2.0.0
+  archive: ^4.0.9
+  excel_community: ^2.3.0
+  soft_edge_blur: ^0.1.3
+
+  # AI Meal Capture (#81)
+  http: ^1.2.0
+  # Pinned below 11.0.0: that release raises the plugin's own compileSdk to 37,
+  # and AGP 8.13.2 resolves that to the platform hash `android-37`, which Google
+  # no longer ships (only android-37.0 / 37.1 exist). It is also a breaking
+  # release that drops the legacy ciphers. Revisit together with an AGP upgrade.
+  flutter_secure_storage: ">=10.3.0 <11.0.0"
+  flutter_local_notifications: ^22.1.0
+  timezone: ^0.11.0
+  crypto: ^3.0.5
+
+  figma_squircle: ^0.6.3
+
+  drift: ^2.34.3
+  sqlite3_flutter_libs: ^0.6.0+eol
+  uuid: ^4.6.0
+  json_annotation: ^4.12.0
+  qr_code_scanner_plus: ^2.2.0
+  # Pinned below 13.0.0 for the same reason: it pulls permission_handler_android
+  # 14.x, which also requires compileSdk 37.
+  permission_handler: ">=12.0.3 <13.0.0"
+  flutter_markdown_plus: ^1.0.12
+  flutter_markdown_plus_latex: ^1.0.5
+  markdown: ^7.3.1
+  flutter_body_highlighter:
+    git:
+      url: https://github.com/rfivesix/flutter_body_highlighter
+      ref: main
+  liquid_glass_widgets: ^1.2.2
+  flutter_lucide: ^1.38.0 # 1.38 renamed LucideIcons.history to rotate_ccw_clock
+  in_app_review: ^2.0.12
+  icloud_storage: ^2.0.3
+  skeletonizer: ^2.1.3
+  workmanager: ^0.10.7
+  posthog_flutter: ^5.36.0
+  audioplayers: ^6.1.0
+  speech_to_text: ^7.4.0
+  camera: ^0.12.1
+  google_mlkit_face_detection: ^0.15.1
+  # On-device MediaPipe Face Landmarker (FaceMesh-V2): 478 landmarks with a
+  # relative depth channel, the mesh triangle list and head pose. The models and
+  # the TensorFlow Lite runtime ship inside the package, so nothing is downloaded
+  # at runtime and no frame leaves the device. Dart/Flutter version floors (Dart
+  # 3.8.1, Flutter 3.32) and platform floors (Android minSdk 24, iOS 13) are all
+  # below what this project already targets.
+  mediapipe_face_mesh: ^3.1.0
+  razorpay_flutter: ^1.4.6
+  flutter_onnxruntime: ^1.8.5
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+  build_runner: ^2.15.1 # 2.16.0 needs meta 1.18.3; flutter_test pins meta 1.18.0.
+  drift_dev: ^2.34.4
+  # Imported directly by the camera/permission widget tests, which mock the
+  # platform interfaces rather than the plugin facades.
+  permission_handler_platform_interface: ^4.4.0
+  plugin_platform_interface: ^2.1.8
+  # Real SQLite for the catalog contract test. The importer opens its source
+  # through sqflite, so a fixture run needs a host factory rather than the
+  # mocked platform channel the other tests use.
+  sqflite_common_ffi: ^2.3.7
+# dependency_overrides:
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/train-libre_icon_dark_bg.png"
+  adaptive_icon_background: "#000000"
+  adaptive_icon_foreground: "assets/icon/train-libre_icon_dark_bg.png"
+
+flutter:
+  # DOC: This flag is required. It tells Flutter to generate the
+  # localization code automatically.
+  generate: true
+  uses-material-design: true
+
+  assets:
+    - assets/icon/
+    - assets/icon/train-libre_icon_dark_green_no_bg.svg
+    - assets/images/
+    - assets/db/
+    - assets/privacy/
+    - assets/legal/
+    - assets/sounds/
+    - assets/models/
+    - documentation/features/
+
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400 # Regular
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500 # Medium
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600 # SemiBold
+        - asset: assets/fonts/Inter-Bold.ttf
+          weight: 700 # Bold
+        - asset: assets/fonts/Inter-ExtraBold.ttf
+          weight: 800 # ExtraBold
+        - asset: assets/fonts/Inter-Black.ttf
+          weight: 900 # Black
+        - asset: assets/fonts/Inter-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Inter-BoldItalic.ttf
+          weight: 700
+          style: italic

@@ -1,0 +1,1645 @@
+import 'dart:io';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
+import '../services/telemetry/telemetry_service.dart';
+
+part 'drift_database.g.dart';
+
+// --- Mixins for recurring columns ---
+
+/// Guarantees the hybrid architecture:
+/// - [localId]: Internal local ID for performance and local relations.
+/// - [id]: UUID for sync and server communication.
+mixin HybridId on Table {
+  IntColumn get localId => integer().autoIncrement()();
+  TextColumn get id => text().clientDefault(() => const Uuid().v4()).unique()();
+}
+
+/// Standard metadata for sync logic.
+mixin MetaColumns on Table {
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
+  DateTimeColumn get updatedAt => dateTime().withDefault(currentDateAndTime)();
+  DateTimeColumn get deletedAt => dateTime().nullable()();
+}
+
+// --- Table definitions ---
+
+// 1. Profiles
+/// Table definition for user profiles.
+class Profiles extends Table with HybridId, MetaColumns {
+  TextColumn get username => text().nullable()();
+  BoolColumn get isCoach => boolean().withDefault(const Constant(false))();
+  TextColumn get visibility => text().withDefault(
+        const Constant('private'),
+      )(); // 'public', 'private', 'friends'
+  DateTimeColumn get birthday => dateTime().nullable()();
+  IntColumn get height => integer().nullable()(); // in cm
+  TextColumn get gender => text().nullable()(); // 'male', 'female', 'diverse'
+  // From old code: store profile image path
+  TextColumn get profileImagePath => text().nullable()();
+}
+
+// 2. AppSettings
+class AppSettings extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text().references(Profiles, #id)();
+  TextColumn get themeMode => text().withDefault(const Constant('system'))();
+  TextColumn get unitSystem => text().withDefault(const Constant('metric'))();
+
+  // From old code: daily goals (previously in SharedPreferences, better kept here for sync)
+  IntColumn get targetCalories => integer().withDefault(const Constant(2500))();
+  IntColumn get targetProtein => integer().withDefault(const Constant(180))();
+  IntColumn get targetCarbs => integer().withDefault(const Constant(250))();
+  IntColumn get targetFat => integer().withDefault(const Constant(80))();
+  IntColumn get targetWater => integer().withDefault(const Constant(3000))();
+  IntColumn get targetSteps => integer().withDefault(const Constant(8000))();
+}
+
+// 3. Exercises
+/// Table definition for exercises.
+class Exercises extends Table with HybridId, MetaColumns {
+  TextColumn get createdBy =>
+      text().nullable()(); // Nullable for system exercises
+  TextColumn get categoryName => text().nullable()();
+  TextColumn get imagePath => text().nullable()();
+
+  TextColumn get musclesPrimary => text().nullable()(); // JSON String
+  TextColumn get musclesSecondary =>
+      text().nullable()(); // JSON string (carried over from old code)
+
+  BoolColumn get isCustom => boolean().withDefault(const Constant(false))();
+  TextColumn get source => text().withDefault(const Constant('user'))();
+
+  IntColumn get usageCount => integer().withDefault(const Constant(0))();
+
+  TextColumn get replacesExerciseId =>
+      text().nullable().references(Exercises, #id)();
+
+  // --- Catalog schema v2 -----------------------------------------------
+  //
+  // Every one of these is nullable on purpose. `reconcileSchema` can repair a
+  // missing nullable or defaulted column on a device that skipped a version,
+  // and cannot repair a NOT NULL column with no default. The catalog itself
+  // still carries NULLs here (metadata.nullable_columns lists seven), and
+  // user-created exercises carry NULLs permanently — so "unset" has to be a
+  // representable state anyway.
+
+  /// `active` | `deprecated` | `merged`. NULL on rows written before v2 and on
+  /// user-created exercises; both are treated as active.
+  TextColumn get status => text().nullable()();
+
+  /// Target of a merge. The user-data rewrite lives in the importer, not here.
+  TextColumn get mergedInto => text().nullable()();
+
+  /// What the exercise *is*: strength, cardio, plyometric, mobility, stretch,
+  /// balance. Drives which sets count towards volume and recovery.
+  TextColumn get modality => text().nullable()();
+
+  /// compound | isolation.
+  TextColumn get mechanic => text().nullable()();
+
+  /// push | pull | static. Derived upstream from [movementPattern]; NULL for
+  /// the eight patterns that are honestly neither.
+  TextColumn get forceVector => text().nullable()();
+
+  TextColumn get movementPattern => text().nullable()();
+
+  /// bilateral | unilateral | alternating.
+  TextColumn get laterality => text().nullable()();
+
+  /// beginner | intermediate | advanced.
+  TextColumn get difficulty => text().nullable()();
+
+  /// Shape of the log mask: weight_reps, bodyweight_reps, time, time_weight,
+  /// distance_time, distance_only.
+  TextColumn get trackingType => text().nullable()();
+
+  /// What the logged number *means*: external, bodyweight, assisted, variable.
+  /// `assisted` inverts progression — more kilos is easier.
+  TextColumn get loadMode => text().nullable()();
+
+  BoolColumn get supportsAddedWeight =>
+      boolean().withDefault(const Constant(false))();
+
+  /// The load-bearing implement, as opposed to the furniture in [setup].
+  TextColumn get primaryEquipment => text().nullable()();
+
+  /// Derived upstream from the primary muscles. Currently NULL for every row
+  /// the build produces; nothing in the app may depend on it.
+  TextColumn get bodyRegion => text().nullable()();
+}
+
+/// Muscle vocabulary shipped with the catalog: group -> muscle -> head.
+///
+/// This is the table that lets the anatomy live in the data repo instead of in
+/// Dart. A vocabulary change used to be an app release; with this it is a data
+/// release.
+class Muscles extends Table {
+  TextColumn get id => text()();
+  TextColumn get parentId => text().nullable()();
+
+  /// group | muscle | head.
+  TextColumn get level => text()();
+
+  /// The group this node resolves to. Statistics and recovery compute on this.
+  TextColumn get groupId => text()();
+
+  /// The group the pre-v2 app would have assigned. Differs deliberately for
+  /// `serratus_anterior` and `hip_flexors`.
+  TextColumn get legacyGroup => text().nullable()();
+
+  /// JSON array of body-highlighter slugs. May be empty.
+  TextColumn get bodySlugs => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class MuscleTranslations extends Table {
+  TextColumn get muscleId => text()();
+  TextColumn get languageCode => text()();
+  TextColumn get name => text()();
+
+  @override
+  Set<Column> get primaryKey => {muscleId, languageCode};
+}
+
+@DataClassName('EquipmentEntry')
+class Equipment extends Table {
+  TextColumn get id => text()();
+  TextColumn get kind => text()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+class EquipmentTranslations extends Table {
+  TextColumn get equipmentId => text()();
+  TextColumn get languageCode => text()();
+  TextColumn get name => text()();
+
+  @override
+  Set<Column> get primaryKey => {equipmentId, languageCode};
+}
+
+/// Muscle assignments at whatever depth the annotation was confident about.
+///
+/// For `modality: stretch` rows, `primary` names the muscle being *stretched*,
+/// not the one contracting — which is why stretches must not contribute to
+/// volume or recovery.
+class ExerciseMuscles extends Table {
+  TextColumn get exerciseId => text()();
+  TextColumn get muscleId => text()();
+
+  /// primary | secondary.
+  TextColumn get role => text()();
+
+  /// Reserved; the catalog deliberately ships this unset.
+  RealColumn get contribution => real().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {exerciseId, muscleId};
+}
+
+@DataClassName('ExerciseEquipmentEntry')
+class ExerciseEquipment extends Table {
+  TextColumn get exerciseId => text()();
+  TextColumn get equipmentId => text()();
+
+  /// primary | setup. The split is what makes "what can I do in a hotel room"
+  /// a query rather than a guess.
+  TextColumn get kind => text()();
+
+  @override
+  Set<Column> get primaryKey => {exerciseId, equipmentId, kind};
+}
+
+/// `usage_tags`: warmup, activation, main_lift, accessory, conditioning,
+/// finisher, cooldown, prehab. Multi-valued on purpose.
+class ExerciseTags extends Table {
+  TextColumn get exerciseId => text()();
+  TextColumn get tag => text()();
+
+  @override
+  Set<Column> get primaryKey => {exerciseId, tag};
+}
+
+/// Language registry shipped with the catalog.
+///
+/// Named `CatalogLanguages` rather than `Languages` to keep it distinct from
+/// the app's own UI locales, which are a different and smaller set.
+class CatalogLanguages extends Table {
+  TextColumn get code => text()();
+
+  /// curated | assisted | machine | upstream.
+  TextColumn get tier => text()();
+
+  RealColumn get completeness => real().withDefault(const Constant(0))();
+
+  /// Whether the data repo considers this language fit to show. The app reads
+  /// this rather than second-guessing it from [completeness].
+  BoolColumn get displayable => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {code};
+}
+
+/// The migration path for user data: old exercise id -> surviving id.
+///
+/// Deliberately carries no foreign keys. It is a historical register that may
+/// name ids a partial catalog does not contain, and a failed foreign key here
+/// would abort the whole import batch on a device. Referential integrity is
+/// asserted in the contract test instead, where it is actionable.
+class ExerciseAliases extends Table {
+  TextColumn get oldId => text()();
+  TextColumn get newId => text()();
+
+  /// merged | renamed_id | split.
+  TextColumn get reason => text().nullable()();
+  TextColumn get sinceVersion => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {oldId};
+}
+
+class ExerciseTranslations extends Table with HybridId, MetaColumns {
+  TextColumn get exerciseId =>
+      text().references(Exercises, #id, onDelete: KeyAction.cascade)();
+
+  /// Any code the catalog ships. The catalog carries 22 languages; which of
+  /// them are shown is decided by [CatalogLanguages.displayable].
+  TextColumn get languageCode => text()();
+  TextColumn get name => text()();
+  TextColumn get description => text().nullable()();
+
+  // --- Catalog schema v2, all nullable ---------------------------------
+
+  /// JSON array. A step list rather than prose, so it can be rendered as steps.
+  TextColumn get instructions => text().nullable()();
+  TextColumn get cues => text().nullable()();
+  TextColumn get commonMistakes => text().nullable()();
+
+  /// JSON array of synonyms and common misspellings. Searched, never shown.
+  TextColumn get searchTerms => text().nullable()();
+
+  /// human | ai_reviewed | ai_raw | upstream_unreviewed.
+  TextColumn get translationStatus => text().nullable()();
+  TextColumn get sourceLang => text().nullable()();
+
+  /// Per-translation licence provenance. wger licenses per translation, not
+  /// per repo, so this cannot live on the exercise.
+  TextColumn get license => text().nullable()();
+  TextColumn get licenseAuthor => text().nullable()();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+        {exerciseId, languageCode}
+      ];
+}
+
+// 4. Routines
+class Routines extends Table with HybridId, MetaColumns {
+  TextColumn get userId =>
+      text().nullable()(); // Nullable for local use without login
+  TextColumn get name => text()();
+  BoolColumn get isPublic => boolean().withDefault(const Constant(false))();
+}
+
+// 5. RoutineExercises
+class RoutineExercises extends Table with HybridId, MetaColumns {
+  TextColumn get routineId =>
+      text().references(Routines, #id, onDelete: KeyAction.cascade)();
+  TextColumn get exerciseId => text().references(Exercises, #id)();
+  IntColumn get orderIndex => integer()();
+  IntColumn get pauseSeconds => integer().nullable()();
+  IntColumn get supersetGroup => integer().nullable()();
+  TextColumn get notes => text().nullable()();
+}
+
+// 6. RoutineSetTemplates
+class RoutineSetTemplates extends Table with HybridId, MetaColumns {
+  TextColumn get routineExerciseId =>
+      text().references(RoutineExercises, #id, onDelete: KeyAction.cascade)();
+  TextColumn get setType => text().withDefault(
+        const Constant('normal'),
+      )(); // normal, warmup, dropset, failure
+  TextColumn get targetReps =>
+      text().nullable()(); // String because values like "8-12" are possible
+  RealColumn get targetWeight => real().nullable()();
+  IntColumn get targetRir => integer().nullable()();
+}
+
+// 7. WorkoutLogs
+/// Table definition for historical workout logs.
+class WorkoutLogs extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text().nullable()();
+  TextColumn get routineId => text().nullable().references(Routines, #id)();
+
+  // From old code: routine name as fallback if the routine was deleted
+  TextColumn get routineNameSnapshot => text().nullable()();
+
+  DateTimeColumn get startTime => dateTime()();
+  DateTimeColumn get endTime => dateTime().nullable()();
+  TextColumn get status =>
+      text().withDefault(const Constant('ongoing'))(); // ongoing, completed
+  TextColumn get visibility => text().withDefault(const Constant('private'))();
+  TextColumn get notes => text().nullable()();
+
+  /// First photo of the session, relative to the application support
+  /// directory. Its own column rather than part of [photoExtraPaths] so that
+  /// everything showing a single picture reads a column instead of parsing
+  /// JSON.
+  TextColumn get photoPath => text().nullable()();
+  TextColumn get photoThumbPath => text().nullable()();
+
+  /// Photos two to four, as a JSON array of relative paths. Their previews are
+  /// found by convention (`AppMediaStore.thumbPathFor`) rather than stored a
+  /// second time.
+  TextColumn get photoExtraPaths => text().nullable()();
+}
+
+// 8. SetLogs
+class SetLogs extends Table with HybridId, MetaColumns {
+  TextColumn get workoutLogId =>
+      text().references(WorkoutLogs, #id, onDelete: KeyAction.cascade)();
+  TextColumn get exerciseId => text().nullable().references(Exercises, #id)();
+
+  // From old code: fallback name if exercise was deleted or not mapped
+  TextColumn get exerciseNameSnapshot => text().nullable()();
+
+  RealColumn get weight => real().nullable()();
+  IntColumn get reps => integer().nullable()();
+  IntColumn get rpe => integer().nullable()();
+  IntColumn get rir => integer().nullable()();
+  // From old code: fields that were essential.
+  TextColumn get setType => text().withDefault(const Constant('normal'))();
+  IntColumn get restTimeSeconds => integer().nullable()();
+  BoolColumn get isCompleted => boolean().withDefault(const Constant(false))();
+  IntColumn get logOrder => integer().withDefault(const Constant(0))();
+
+  /// Which exercise block of a live session this set belongs to.
+  ///
+  /// A running workout is reconstructed from these rows after the app is
+  /// killed. Grouping them by exercise name cannot tell two entries of the
+  /// same exercise apart and falls apart entirely once the order is off, so
+  /// the block a set belongs to is written down rather than guessed.
+  /// Null on rows written before this column existed; the restore falls back
+  /// to the old name-based grouping for those.
+  IntColumn get exerciseBlock => integer().nullable()();
+  IntColumn get supersetGroup => integer().nullable()();
+  RealColumn get distance => real().nullable()(); // For cardio in the set
+  IntColumn get durationSeconds => integer().nullable()(); // For cardio/static
+  TextColumn get notes => text().nullable()();
+}
+
+// 9. CardioActivities (new in target schema)
+class CardioActivities extends Table with HybridId, MetaColumns {
+  TextColumn get workoutLogId =>
+      text().references(WorkoutLogs, #id, onDelete: KeyAction.cascade)();
+  TextColumn get type => text()(); // Run, Bike, etc.
+  RealColumn get distance => real().nullable()();
+  IntColumn get durationSeconds => integer().nullable()();
+  IntColumn get kcal => integer().nullable()();
+  TextColumn get source => text().nullable()(); // Manual, AppleHealth, etc.
+}
+
+// 10. CardioSamples (new in target schema)
+class CardioSamples extends Table with HybridId, MetaColumns {
+  TextColumn get cardioActivityId =>
+      text().references(CardioActivities, #id, onDelete: KeyAction.cascade)();
+  TextColumn get dataType => text()(); // HeartRate, Speed, Elevation
+  TextColumn get dataJson => text()(); // JSON array of samples
+}
+
+// 11. Products (replaces parts of food_entries / FoodItem)
+/// Table definition for food products.
+class Products extends Table with HybridId, MetaColumns {
+  TextColumn get barcode => text().unique()(); // Eindeutiger Identifier
+  TextColumn get name => text()();
+  TextColumn get nameDe => text().nullable()();
+  TextColumn get nameEn => text().nullable()();
+  TextColumn get brand => text().nullable()();
+
+  // Nutrients per 100g/ml
+  IntColumn get calories => integer()();
+  RealColumn get protein => real()();
+  RealColumn get carbs => real()();
+  RealColumn get fat => real()();
+
+  // Optional nutrients (carried over from old code)
+  RealColumn get sugar => real().nullable()();
+  RealColumn get fiber => real().nullable()();
+  RealColumn get salt => real().nullable()();
+  RealColumn get caffeine =>
+      real().nullable()(); // Important for supplement logic
+  RealColumn get caffeineMgPer100g =>
+      real().named('caffeine_mg_per_100g').nullable()();
+  TextColumn get ingredientsText => text().nullable()();
+  TextColumn get ingredientsAnalysisTags => text().nullable()();
+  TextColumn get additivesTags => text().nullable()();
+  RealColumn get productQuantity => real().nullable()();
+  TextColumn get productQuantityUnit => text().nullable()();
+  BoolColumn get isFluid => boolean().withDefault(const Constant(false))();
+
+  BoolColumn get isLiquid => boolean().withDefault(const Constant(false))();
+  TextColumn get source =>
+      text().withDefault(const Constant('user'))(); // off, user, base
+
+  TextColumn get category => text().nullable()();
+
+  IntColumn get usageCount => integer().withDefault(const Constant(0))();
+
+  // Multi-Language Flat Columns (Version 23)
+  TextColumn get nameFr => text().nullable()();
+  TextColumn get categoryFr => text().nullable()();
+  TextColumn get nameIt => text().nullable()();
+  TextColumn get categoryIt => text().nullable()();
+  TextColumn get nameJa => text().nullable()();
+  TextColumn get categoryJa => text().nullable()();
+}
+
+// 12. NutritionLogs (replaces food_entries)
+/// Table definition for nutrition consumption logs.
+class OffProductsArchive extends Table with HybridId, MetaColumns {
+  TextColumn get barcode => text()();
+  TextColumn get productName => text()();
+  TextColumn get brand => text().nullable()();
+
+  // Nutrients per 100g/ml
+  IntColumn get calories => integer()();
+  RealColumn get protein => real()();
+  RealColumn get carbs => real()();
+  RealColumn get fat => real()();
+
+  RealColumn get sugar => real().nullable()();
+  RealColumn get fiber => real().nullable()();
+  RealColumn get salt => real().nullable()();
+  RealColumn get caffeine => real().nullable()();
+  RealColumn get caffeineMgPer100g =>
+      real().named('caffeine_mg_per_100g').nullable()();
+  RealColumn get productQuantity => real().nullable()();
+  TextColumn get productQuantityUnit => text().nullable()();
+  BoolColumn get isFluid => boolean().withDefault(const Constant(false))();
+  BoolColumn get isLiquid => boolean().withDefault(const Constant(false))();
+  TextColumn get category => text().nullable()();
+
+  TextColumn get contentHash => text()();
+  TextColumn get source => text()();
+  BoolColumn get hadUserOverride =>
+      boolean().withDefault(const Constant(false))();
+}
+
+@TableIndex(name: 'idx_meal_entries_consumed_at', columns: {#consumedAt})
+class MealEntries extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text().nullable()();
+  DateTimeColumn get consumedAt => dateTime()();
+  TextColumn get mealType => text()(); // Breakfast, Lunch, Dinner, Snack
+  TextColumn get title => text().nullable()(); // e.g., "Hähnchen mit Reis"
+  TextColumn get source =>
+      text()(); // aiPhoto, aiVoice, aiText, barcode, manual, template
+  TextColumn get photoPath =>
+      text().nullable()(); // Relative to app support dir
+  TextColumn get photoThumbPath => text().nullable()();
+  TextColumn get voiceTranscript => text().nullable()();
+  TextColumn get captureMeta => text()
+      .nullable()(); // JSON: DepthScaleFacts, provider/model, extra photos
+}
+
+@TableIndex(name: 'idx_nutrition_consumed_at', columns: {#consumedAt})
+class NutritionLogs extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text().nullable()();
+  TextColumn get productId => text().nullable().references(Products, #id)();
+
+  // From old code: barcode as fallback for migration/sync
+  TextColumn get legacyBarcode => text().nullable()();
+
+  DateTimeColumn get consumedAt => dateTime()();
+  RealColumn get amount => real()(); // In grams or ml
+  TextColumn get mealType =>
+      text().withDefault(const Constant('Snack'))(); // Breakfast, Lunch, etc.
+
+  IntColumn get archiveLocalId =>
+      integer().nullable().references(OffProductsArchive, #localId)();
+
+  TextColumn get mealEntryId => text().nullable().references(
+        MealEntries,
+        #id,
+        onDelete: KeyAction.setNull,
+      )();
+}
+
+// 13. Supplements
+class Supplements extends Table with HybridId, MetaColumns {
+  TextColumn get code =>
+      text().nullable().unique()(); // e.g., 'caffeine' for logic
+  TextColumn get name => text()();
+  RealColumn get dose => real()(); // Standard dose
+  TextColumn get unit => text()(); // mg, g, ml, pill
+
+  // From old code
+  RealColumn get dailyGoal => real().nullable()();
+  RealColumn get dailyLimit => real().nullable()();
+  TextColumn get notes => text().nullable()();
+  BoolColumn get isBuiltin => boolean().withDefault(const Constant(false))();
+  BoolColumn get isTracked => boolean().withDefault(const Constant(true))();
+}
+
+// 14. SupplementLogs
+class SupplementLogs extends Table with HybridId, MetaColumns {
+  TextColumn get supplementId =>
+      text().references(Supplements, #id, onDelete: KeyAction.cascade)();
+  DateTimeColumn get takenAt => dateTime()();
+  RealColumn get amount => real()(); // Amount actually consumed
+
+  // Links (carried over from old code for auto logic for coffee, etc.)
+  TextColumn get sourceNutritionLogId => text().nullable().references(
+        NutritionLogs,
+        #id,
+        onDelete: KeyAction.setNull,
+      )();
+  // Reference to FluidLogs defined below
+}
+
+// --- Addition: FluidLogs (missing from target schema, but essential for FluidEntry) ---
+@TableIndex(name: 'idx_fluid_consumed_at', columns: {#consumedAt})
+class FluidLogs extends Table with HybridId, MetaColumns {
+  DateTimeColumn get consumedAt => dateTime()();
+  IntColumn get amountMl => integer()();
+  TextColumn get name => text()(); // "Water", "Coke", etc.
+
+  // Macros for fluids (carried over from old code)
+  IntColumn get kcal => integer().nullable()();
+  RealColumn get sugarPer100ml => real().nullable()();
+  RealColumn get carbsPer100ml => real().nullable()();
+  RealColumn get caffeinePer100ml => real().nullable()();
+  // Link to NutritionLogs if it was a logged drink
+  TextColumn get linkedNutritionLogId => text().nullable().references(
+        NutritionLogs,
+        #id,
+        onDelete: KeyAction.cascade,
+      )();
+}
+
+// 15. Measurements
+class Measurements extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text().nullable()();
+  TextColumn get type => text()(); // weight, chest, etc.
+  RealColumn get value => real()();
+  TextColumn get unit => text()(); // kg, cm, % (carried over from old code)
+  DateTimeColumn get date => dateTime()();
+
+  // From old code: session concept (grouping measurements on the same day)
+  // Resolve this by date here, but legacy_session_id helps with migration.
+  IntColumn get legacySessionId => integer().nullable()();
+}
+
+// 16. Posts (Social)
+class Posts extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text()();
+  TextColumn get type => text()(); // workout_share, achievement
+  TextColumn get referenceId => text().nullable()(); // Workout ID, etc.
+  TextColumn get metadata => text().nullable()(); // JSON
+  TextColumn get content => text().nullable()();
+}
+
+// 17. SocialInteractions
+class SocialInteractions extends Table with HybridId, MetaColumns {
+  TextColumn get postId =>
+      text().references(Posts, #id, onDelete: KeyAction.cascade)();
+  TextColumn get userId => text()();
+  TextColumn get type => text()(); // like, comment
+  TextColumn get content => text().nullable()(); // Kommentartext
+}
+
+class Meals extends Table with HybridId, MetaColumns {
+  TextColumn get userId => text().nullable()(); // For future multi-user logic
+  TextColumn get name => text()();
+  TextColumn get notes => text().nullable()();
+}
+
+class MealItems extends Table with HybridId, MetaColumns {
+  TextColumn get mealId =>
+      text().references(Meals, #id, onDelete: KeyAction.cascade)();
+
+  // Store either the barcode (legacy) or the product UUID.
+  TextColumn get productBarcode => text().nullable()();
+  TextColumn get productId => text().nullable().references(Products, #id)();
+
+  IntColumn get quantityInGrams => integer()();
+}
+
+class FoodCategories extends Table {
+  TextColumn get key => text()(); // z.B. "obst"
+  TextColumn get nameDe => text().nullable()();
+  TextColumn get nameEn => text().nullable()();
+  TextColumn get emoji => text().nullable()();
+  TextColumn get nameFr => text().nullable()();
+  TextColumn get nameIt => text().nullable()();
+  TextColumn get nameJa => text().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {key};
+}
+
+class Favorites extends Table with MetaColumns {
+  TextColumn get barcode => text()();
+  // createdAt is now included via MetaColumns
+  // updatedAt (modified_at) is now included
+  // deletedAt is now included
+
+  @override
+  Set<Column> get primaryKey => {barcode};
+}
+
+// 18. DailyGoalsHistory (new for historical goals)
+class DailyGoalsHistory extends Table with HybridId, MetaColumns {
+  IntColumn get targetCalories => integer()();
+  IntColumn get targetProtein => integer()();
+  IntColumn get targetCarbs => integer()();
+  IntColumn get targetFat => integer()();
+  IntColumn get targetWater => integer()();
+  IntColumn get targetSteps => integer().withDefault(const Constant(8000))();
+  // createdAt serves here as the valid-from timestamp
+}
+
+// 19. SupplementSettingsHistory
+class SupplementSettingsHistory extends Table with HybridId, MetaColumns {
+  TextColumn get supplementId =>
+      text().references(Supplements, #id, onDelete: KeyAction.cascade)();
+  BoolColumn get isTracked => boolean().withDefault(const Constant(true))();
+  RealColumn get dose => real()();
+  RealColumn get dailyGoal => real().nullable()();
+  RealColumn get dailyLimit => real().nullable()();
+  // createdAt serves as the valid-from timestamp
+}
+
+class HealthStepSegments extends Table with HybridId, MetaColumns {
+  TextColumn get provider => text()();
+  TextColumn get sourceId => text().nullable()();
+  DateTimeColumn get startAt => dateTime()();
+  DateTimeColumn get endAt => dateTime()();
+  IntColumn get stepCount => integer()();
+  TextColumn get externalKey => text().unique()();
+}
+
+// 20. WorkoutExerciseLogs
+class WorkoutExerciseLogs extends Table with HybridId, MetaColumns {
+  TextColumn get workoutLogId =>
+      text().references(WorkoutLogs, #id, onDelete: KeyAction.cascade)();
+  TextColumn get exerciseId => text().nullable().references(Exercises, #id)();
+  TextColumn get exerciseNameSnapshot => text().nullable()();
+  TextColumn get notes => text().nullable()();
+}
+
+// 21. UserFoodOverrides
+class UserFoodOverrides extends Table with HybridId, MetaColumns {
+  TextColumn get barcode => text().unique()();
+  TextColumn get name => text()();
+  TextColumn get brand => text().nullable()();
+  IntColumn get calories => integer()();
+  RealColumn get protein => real()();
+  RealColumn get carbs => real()();
+  RealColumn get fat => real()();
+  RealColumn get sugar => real().nullable()();
+  RealColumn get fiber => real().nullable()();
+  RealColumn get salt => real().nullable()();
+  RealColumn get caffeine => real().nullable()();
+  RealColumn get caffeineMgPer100g =>
+      real().named('caffeine_mg_per_100g').nullable()();
+  TextColumn get ingredientsText => text().nullable()();
+  TextColumn get ingredientsAnalysisTags => text().nullable()();
+  TextColumn get additivesTags => text().nullable()();
+  RealColumn get productQuantity => real().nullable()();
+  TextColumn get productQuantityUnit => text().nullable()();
+  BoolColumn get isFluid => boolean().withDefault(const Constant(false))();
+  BoolColumn get isLiquid => boolean().withDefault(const Constant(false))();
+  TextColumn get category => text().nullable()();
+}
+
+class UserFoodOverrideTranslations extends Table with HybridId, MetaColumns {
+  TextColumn get userFoodOverrideId =>
+      text().references(UserFoodOverrides, #id, onDelete: KeyAction.cascade)();
+  TextColumn get languageCode => text()(); // 'en', 'de', 'ja', 'fr', 'it'
+  TextColumn get name => text()();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+        {userFoodOverrideId, languageCode}
+      ];
+}
+
+@DriftDatabase(
+  tables: [
+    Profiles,
+    AppSettings,
+    Exercises,
+    Routines,
+    RoutineExercises,
+    RoutineSetTemplates,
+    WorkoutLogs,
+    SetLogs,
+    CardioActivities,
+    CardioSamples,
+    Products,
+    NutritionLogs,
+    Supplements,
+    SupplementLogs,
+    FluidLogs, // Added
+    Measurements,
+    Posts,
+    SocialInteractions,
+    Meals,
+    MealItems,
+    FoodCategories,
+    Favorites,
+    DailyGoalsHistory,
+    SupplementSettingsHistory,
+    HealthStepSegments,
+    WorkoutExerciseLogs,
+    UserFoodOverrides,
+    ExerciseTranslations,
+    Muscles,
+    MuscleTranslations,
+    Equipment,
+    EquipmentTranslations,
+    ExerciseMuscles,
+    ExerciseEquipment,
+    ExerciseTags,
+    CatalogLanguages,
+    ExerciseAliases,
+    UserFoodOverrideTranslations,
+    OffProductsArchive, // Added
+    MealEntries, // Added
+  ],
+)
+
+/// The central Drift database class for the application.
+class AppDatabase extends _$AppDatabase {
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
+
+  @override
+  int get schemaVersion => 29;
+
+  /// Adds whatever the file is missing compared to the generated tables.
+  ///
+  /// A drift migration only runs when `user_version` changes. While a feature
+  /// is being built the same version number gets extended more than once, and a
+  /// device that already recorded that version never sees the later additions.
+  /// That is not hypothetical: it left `nutrition_logs.meal_entry_id` missing on
+  /// an installed build, so every query touching that table threw and nothing
+  /// could be logged at all — with a reinstall, and losing the diary, as the
+  /// only way out.
+  ///
+  /// Runs on every open and does nothing when the schema already agrees. Only
+  /// additive repairs: a missing table is created, a missing nullable or
+  /// defaulted column is added. Anything else is reported and left alone, since
+  /// guessing a value for an existing row is not this function's decision to
+  /// make.
+  Future<List<String>> reconcileSchema() async {
+    final repaired = <String>[];
+    final migrator = createMigrator();
+
+    for (final table in allTables) {
+      final name = table.actualTableName;
+      final existing = await _columnsOf(this, name);
+
+      if (existing.isEmpty) {
+        await migrator.createTable(table);
+        repaired.add('table $name');
+        continue;
+      }
+
+      for (final column in table.$columns) {
+        if (existing.contains(column.name)) continue;
+
+        final canBeAdded = column.$nullable ||
+            column.defaultValue != null ||
+            column.clientDefault != null;
+        if (!canBeAdded) {
+          // A NOT NULL column with no default cannot be filled in for rows that
+          // already exist; that needs a real migration, not a repair.
+          debugPrint(
+            '[AppDatabase] cannot repair $name.${column.name}: '
+            'not nullable and has no default',
+          );
+          continue;
+        }
+
+        await migrator.addColumn(table, column);
+        repaired.add('$name.${column.name}');
+      }
+    }
+
+    if (repaired.isNotEmpty) {
+      debugPrint('[AppDatabase] repaired schema: ${repaired.join(', ')}');
+      // Indexes belong to the columns that were just restored.
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_meal_entries_consumed_at ON meal_entries (consumed_at);',
+      );
+      await customStatement(
+        'CREATE INDEX IF NOT EXISTS idx_nutrition_logs_meal_entry_id ON nutrition_logs (meal_entry_id);',
+      );
+    }
+    return repaired;
+  }
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        beforeOpen: (details) async {
+          await reconcileSchema();
+        },
+        onCreate: (Migrator m) async {
+          await m.createAll();
+          await _createSleepPersistenceSchema(this);
+          await customStatement('''
+          CREATE TABLE IF NOT EXISTS health_export_records (
+            local_id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            platform TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            exported_at INTEGER NOT NULL,
+            UNIQUE(platform, domain, idempotency_key)
+          )
+        ''');
+          await _createPulsePersistenceSchema(this);
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS exercises_usage_count_idx ON exercises (usage_count);',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS products_usage_count_idx ON products (usage_count);',
+          );
+          await customStatement(
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_content_hash ON off_products_archive (content_hash);',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_archive_barcode ON off_products_archive (barcode);',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_meal_entries_consumed_at ON meal_entries (consumed_at);',
+          );
+          await customStatement(
+            'CREATE INDEX IF NOT EXISTS idx_nutrition_logs_meal_entry_id ON nutrition_logs (meal_entry_id);',
+          );
+        },
+        onUpgrade: (Migrator m, int from, int to) async {
+          try {
+            if (from < 2) {
+              await m.createTable(favorites);
+              // Important: add the missing column.
+              await m.addColumn(products, products.category);
+            }
+            // Migration V2 -> V3 (sync columns & RIR)
+            if (from < 3) {
+              // Add RIR to SetLogs
+              await m.addColumn(setLogs, setLogs.rir);
+
+              // Make favorites syncable (add missing columns)
+              // MetaColumns adds: createdAt, updatedAt, deletedAt
+              // Favorites already had barcode and createdAt manually before.
+              // Only updatedAt and deletedAt need to be added.
+              await m.addColumn(favorites, favorites.updatedAt);
+              await m.addColumn(favorites, favorites.deletedAt);
+            }
+            if (from < 4) {
+              await m.addColumn(profiles, profiles.birthday);
+            }
+            if (from < 5) {
+              await m.addColumn(profiles, profiles.height);
+              await m.addColumn(profiles, profiles.gender);
+            }
+            if (from < 6) {
+              await m.createTable(dailyGoalsHistory);
+            }
+            if (from < 7) {
+              await m.addColumn(supplements, supplements.isTracked);
+              await m.createTable(supplementSettingsHistory);
+            }
+            if (from < 8) {
+              await customStatement(
+                'ALTER TABLE app_settings ADD COLUMN target_steps INTEGER NOT NULL DEFAULT 8000',
+              );
+              await customStatement(
+                'ALTER TABLE daily_goals_history ADD COLUMN target_steps INTEGER NOT NULL DEFAULT 8000',
+              );
+              await customStatement('''
+          CREATE TABLE IF NOT EXISTS health_step_segments (
+            local_id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+            updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+            deleted_at INTEGER NULL,
+            provider TEXT NOT NULL,
+            source_id TEXT NULL,
+            start_at INTEGER NOT NULL,
+            end_at INTEGER NOT NULL,
+            step_count INTEGER NOT NULL,
+            external_key TEXT NOT NULL UNIQUE
+          )
+        ''');
+            }
+            if (from < 9) {
+              await _createSleepPersistenceSchema(this);
+            }
+            if (from >= 9 && from < 10) {
+              await customStatement(
+                'ALTER TABLE sleep_nightly_analyses ADD COLUMN interruptions_count INTEGER NULL',
+              );
+              await customStatement(
+                'ALTER TABLE sleep_nightly_analyses ADD COLUMN interruptions_wake_minutes INTEGER NULL',
+              );
+            }
+            if (from >= 10 && from < 11) {
+              await customStatement(
+                'ALTER TABLE sleep_nightly_analyses ADD COLUMN score_completeness REAL NULL',
+              );
+              await customStatement(
+                'ALTER TABLE sleep_nightly_analyses ADD COLUMN regularity_sri REAL NULL',
+              );
+              await customStatement(
+                'ALTER TABLE sleep_nightly_analyses ADD COLUMN regularity_valid_days INTEGER NULL',
+              );
+              await customStatement(
+                'ALTER TABLE sleep_nightly_analyses ADD COLUMN regularity_is_stable INTEGER NULL',
+              );
+            }
+            if (from < 12) {
+              await customStatement('''
+          CREATE TABLE IF NOT EXISTS health_export_records (
+            local_id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            platform TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            exported_at INTEGER NOT NULL,
+            UNIQUE(platform, domain, idempotency_key)
+          )
+        ''');
+            }
+            if (from < 13) {
+              await _createPulsePersistenceSchema(this);
+            }
+            if (from < 14) {
+              await customStatement(
+                'ALTER TABLE products ADD COLUMN name_de TEXT NULL',
+              );
+              await customStatement(
+                'ALTER TABLE products ADD COLUMN name_en TEXT NULL',
+              );
+              // Back-fill: copy existing name into name_de for base products
+              // so they have a value until the next re-import.
+              await customStatement(
+                "UPDATE products SET name_de = name WHERE source = 'base'",
+              );
+            }
+            if (from < 15) {
+              await m.addColumn(exercises, exercises.usageCount);
+              await m.addColumn(products, products.usageCount);
+              await customStatement(
+                'CREATE INDEX IF NOT EXISTS exercises_usage_count_idx ON exercises (usage_count);',
+              );
+              await customStatement(
+                'CREATE INDEX IF NOT EXISTS products_usage_count_idx ON products (usage_count);',
+              );
+            }
+            if (from < 16) {
+              // Defensive migration: Check if columns exist before adding them.
+              final productsColumns =
+                  await customSelect('PRAGMA table_info(products)').get();
+              final names =
+                  productsColumns.map((c) => c.read<String>('name')).toSet();
+
+              if (!names.contains('caffeine_mg_per_100g')) {
+                await m.addColumn(products, products.caffeineMgPer100g);
+              }
+              if (!names.contains('ingredients_text')) {
+                await m.addColumn(products, products.ingredientsText);
+              }
+              if (!names.contains('ingredients_analysis_tags')) {
+                await m.addColumn(products, products.ingredientsAnalysisTags);
+              }
+              if (!names.contains('additives_tags')) {
+                await m.addColumn(products, products.additivesTags);
+              }
+              if (!names.contains('product_quantity')) {
+                await m.addColumn(products, products.productQuantity);
+              }
+              if (!names.contains('product_quantity_unit')) {
+                await m.addColumn(products, products.productQuantityUnit);
+              }
+              if (!names.contains('is_fluid')) {
+                await m.addColumn(products, products.isFluid);
+              }
+            }
+            if (from < 17) {
+              await m.addColumn(fluidLogs, fluidLogs.carbsPer100ml);
+            }
+            if (from < 18) {
+              await m.addColumn(routineExercises, routineExercises.notes);
+              await m.createTable(workoutExerciseLogs);
+            }
+            if (from < 19) {
+              // Defensive migration for auto-restored databases
+              final columns = await customSelect(
+                      'PRAGMA table_info(sleep_nightly_analyses)')
+                  .get();
+              final names = columns.map((c) => c.read<String>('name')).toSet();
+
+              if (!names.contains('score_breakdown_json')) {
+                await customStatement(
+                  'ALTER TABLE sleep_nightly_analyses ADD COLUMN score_breakdown_json TEXT NULL',
+                );
+              }
+            }
+            if (from < 20) {
+              // Defensive migration for auto-restored databases / existing installs at v19
+              final columns = await customSelect(
+                      'PRAGMA table_info(sleep_nightly_analyses)')
+                  .get();
+              final names = columns.map((c) => c.read<String>('name')).toSet();
+
+              if (!names.contains('score_breakdown_json')) {
+                await customStatement(
+                  'ALTER TABLE sleep_nightly_analyses ADD COLUMN score_breakdown_json TEXT NULL',
+                );
+              }
+            }
+            if (from < 21) {
+              await m.createTable(userFoodOverrides);
+            }
+            if (from < 22) {
+              await m.addColumn(exercises, exercises.replacesExerciseId);
+              await customStatement(
+                  "UPDATE exercises SET source = 'wger' WHERE source = 'base'");
+            }
+            if (from < 23) {
+              // 1. Create translation tables
+              await m.createTable(exerciseTranslations);
+              await m.createTable(userFoodOverrideTranslations);
+
+              // 2. Backfill exercise translations
+              await customStatement('''
+              INSERT INTO exercise_translations (id, created_at, updated_at, exercise_id, language_code, name, description)
+              SELECT lower(hex(randomblob(16))), strftime('%s','now')*1000, strftime('%s','now')*1000, id, 'de', name_de, description_de
+              FROM exercises WHERE name_de IS NOT NULL AND name_de != '';
+            ''');
+              await customStatement('''
+              INSERT INTO exercise_translations (id, created_at, updated_at, exercise_id, language_code, name, description)
+              SELECT lower(hex(randomblob(16))), strftime('%s','now')*1000, strftime('%s','now')*1000, id, 'en', name_en, description_en
+              FROM exercises WHERE name_en IS NOT NULL AND name_en != '';
+            ''');
+
+              // 3. Backfill user food override translations
+              await customStatement('''
+              INSERT INTO user_food_override_translations (id, created_at, updated_at, user_food_override_id, language_code, name)
+              SELECT lower(hex(randomblob(16))), strftime('%s','now')*1000, strftime('%s','now')*1000, id, 'de', name_de
+              FROM user_food_overrides WHERE name_de IS NOT NULL AND name_de != '';
+            ''');
+              await customStatement('''
+              INSERT INTO user_food_override_translations (id, created_at, updated_at, user_food_override_id, language_code, name)
+              SELECT lower(hex(randomblob(16))), strftime('%s','now')*1000, strftime('%s','now')*1000, id, 'en', name_en
+              FROM user_food_overrides WHERE name_en IS NOT NULL AND name_en != '';
+            ''');
+
+              // 4. Alter products (base foods) and food_categories tables to add the flat columns
+              await m.addColumn(products, products.nameFr);
+              await m.addColumn(products, products.categoryFr);
+              await m.addColumn(products, products.nameIt);
+              await m.addColumn(products, products.categoryIt);
+              await m.addColumn(products, products.nameJa);
+              await m.addColumn(products, products.categoryJa);
+
+              await m.addColumn(foodCategories, foodCategories.nameFr);
+              await m.addColumn(foodCategories, foodCategories.nameIt);
+              await m.addColumn(foodCategories, foodCategories.nameJa);
+
+              // 5. Drop legacy columns
+              await customStatement(
+                  'ALTER TABLE exercises DROP COLUMN name_de;');
+              await customStatement(
+                  'ALTER TABLE exercises DROP COLUMN name_en;');
+              await customStatement(
+                  'ALTER TABLE exercises DROP COLUMN description_de;');
+              await customStatement(
+                  'ALTER TABLE exercises DROP COLUMN description_en;');
+
+              await customStatement(
+                  'ALTER TABLE user_food_overrides DROP COLUMN name_de;');
+              await customStatement(
+                  'ALTER TABLE user_food_overrides DROP COLUMN name_en;');
+            }
+            if (from < 24) {
+              // Phase 1: CREATE new table
+              await m.createTable(offProductsArchive);
+
+              // Phase 2: ADD new column to NutritionLogs
+              await m.addColumn(nutritionLogs, nutritionLogs.archiveLocalId);
+
+              // Phase 3: BACKFILL archive from existing Products + NutritionLogs
+              final productsToArchive = await customSelect('''
+              SELECT DISTINCT p.* FROM products p
+              WHERE p.barcode IN (SELECT DISTINCT legacy_barcode FROM nutrition_logs WHERE legacy_barcode IS NOT NULL AND legacy_barcode != '')
+                 OR p.id IN (SELECT DISTINCT product_id FROM nutrition_logs WHERE product_id IS NOT NULL)
+            ''').get();
+
+              final overridesRows =
+                  await customSelect('SELECT * FROM user_food_overrides').get();
+              final overridesMap = {
+                for (final row in overridesRows)
+                  row.read<String>('barcode'): row
+              };
+
+              final productIdToHash = <String, String>{};
+              final barcodeToHash = <String, String>{};
+
+              for (final row in productsToArchive) {
+                final id = row.read<String>('id');
+                final barcode = row.read<String>('barcode');
+                final pName = row.read<String>('name');
+                final pBrand = row.read<String?>('brand');
+                final pCalories = row.read<int>('calories');
+                final pProtein = row.read<double>('protein');
+                final pCarbs = row.read<double>('carbs');
+                final pFat = row.read<double>('fat');
+                final pSugar = row.read<double?>('sugar');
+                final pFiber = row.read<double?>('fiber');
+                final pSalt = row.read<double?>('salt');
+                final pCaffeine = row.read<double?>('caffeine');
+                final pCaffeineMgPer100g =
+                    row.read<double?>('caffeine_mg_per_100g');
+                final pProductQuantity = row.read<double?>('product_quantity');
+                final pProductQuantityUnit =
+                    row.read<String?>('product_quantity_unit');
+                final pIsFluid = row.read<bool>('is_fluid');
+                final pIsLiquid = row.read<bool>('is_liquid');
+                final pSource = row.read<String>('source');
+                final pCategory = row.read<String?>('category');
+
+                final o = overridesMap[barcode];
+                final hadOverride = o != null;
+
+                final name = o?.read<String>('name') ?? pName;
+                final brand = o?.read<String?>('brand') ?? pBrand;
+                final calories = o?.read<int>('calories') ?? pCalories;
+                final protein = o?.read<double>('protein') ?? pProtein;
+                final carbs = o?.read<double>('carbs') ?? pCarbs;
+                final fat = o?.read<double>('fat') ?? pFat;
+                final sugar = o?.read<double?>('sugar') ?? pSugar;
+                final fiber = o?.read<double?>('fiber') ?? pFiber;
+                final salt = o?.read<double?>('salt') ?? pSalt;
+                final caffeine = o?.read<double?>('caffeine') ?? pCaffeine;
+                final caffeineMgPer100g =
+                    o?.read<double?>('caffeine_mg_per_100g') ??
+                        pCaffeineMgPer100g;
+                final productQuantity =
+                    o?.read<double?>('product_quantity') ?? pProductQuantity;
+                final productQuantityUnit =
+                    o?.read<String?>('product_quantity_unit') ??
+                        pProductQuantityUnit;
+                final isFluid = o?.read<bool>('is_fluid') ?? pIsFluid;
+                final isLiquid = o?.read<bool>('is_liquid') ?? pIsLiquid;
+                final category = o?.read<String?>('category') ?? pCategory;
+
+                final contentHash = calculateProductContentHash(
+                  barcode: barcode,
+                  name: name,
+                  brand: brand,
+                  calories: calories,
+                  protein: protein,
+                  carbs: carbs,
+                  fat: fat,
+                  sugar: sugar,
+                  fiber: fiber,
+                  salt: salt,
+                  caffeine: caffeine,
+                  caffeineMgPer100g: caffeineMgPer100g,
+                  productQuantity: productQuantity,
+                  productQuantityUnit: productQuantityUnit,
+                  isFluid: isFluid,
+                  isLiquid: isLiquid,
+                  hadUserOverride: hadOverride,
+                );
+
+                productIdToHash[id] = contentHash;
+                barcodeToHash[barcode] = contentHash;
+
+                await customStatement('''
+                INSERT OR IGNORE INTO off_products_archive (
+                  id, barcode, product_name, brand, calories, protein, carbs, fat,
+                  sugar, fiber, salt, caffeine, caffeine_mg_per_100g, product_quantity, product_quantity_unit,
+                  is_fluid, is_liquid, category, content_hash, source, had_user_override, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ''', [
+                  const Uuid().v4(),
+                  barcode,
+                  name,
+                  brand,
+                  calories,
+                  protein,
+                  carbs,
+                  fat,
+                  sugar,
+                  fiber,
+                  salt,
+                  caffeine,
+                  caffeineMgPer100g,
+                  productQuantity,
+                  productQuantityUnit,
+                  isFluid ? 1 : 0,
+                  isLiquid ? 1 : 0,
+                  category,
+                  contentHash,
+                  pSource,
+                  hadOverride ? 1 : 0,
+                  DateTime.now().millisecondsSinceEpoch,
+                  DateTime.now().millisecondsSinceEpoch,
+                ]);
+              }
+
+              final archiveRows = await customSelect(
+                      'SELECT local_id, content_hash FROM off_products_archive')
+                  .get();
+              final hashToLocalId = {
+                for (final row in archiveRows)
+                  row.read<String>('content_hash'): row.read<int>('local_id')
+              };
+
+              final logs = await customSelect(
+                      'SELECT local_id, product_id, legacy_barcode FROM nutrition_logs')
+                  .get();
+              for (final log in logs) {
+                final logLocalId = log.read<int>('local_id');
+                final productId = log.read<String?>('product_id');
+                final legacyBarcode = log.read<String?>('legacy_barcode');
+
+                String? matchedHash;
+                if (productId != null) {
+                  matchedHash = productIdToHash[productId];
+                }
+                if (matchedHash == null && legacyBarcode != null) {
+                  matchedHash = barcodeToHash[legacyBarcode];
+                }
+
+                if (matchedHash != null) {
+                  final archiveLocalId = hashToLocalId[matchedHash];
+                  if (archiveLocalId != null) {
+                    await customStatement(
+                      'UPDATE nutrition_logs SET archive_local_id = ? WHERE local_id = ?',
+                      [archiveLocalId, logLocalId],
+                    );
+                  }
+                }
+              }
+
+              // Phase 4: CREATE indexes
+              await customStatement(
+                'CREATE UNIQUE INDEX IF NOT EXISTS idx_archive_content_hash ON off_products_archive (content_hash);',
+              );
+              await customStatement(
+                'CREATE INDEX IF NOT EXISTS idx_archive_barcode ON off_products_archive (barcode);',
+              );
+            }
+            if (from < 25) {
+              // Guarded rather than plain: a run that got as far as the table and
+              // then failed would otherwise throw "table already exists" on every
+              // later attempt, and the upgrade could never complete.
+              if (!await _tableExists(this, mealEntries.actualTableName)) {
+                await m.createTable(mealEntries);
+              }
+              if (!await _columnExists(
+                  this, nutritionLogs.actualTableName, 'meal_entry_id')) {
+                await m.addColumn(nutritionLogs, nutritionLogs.mealEntryId);
+              }
+              await customStatement(
+                'CREATE INDEX IF NOT EXISTS idx_meal_entries_consumed_at ON meal_entries (consumed_at);',
+              );
+              await customStatement(
+                'CREATE INDEX IF NOT EXISTS idx_nutrition_logs_meal_entry_id ON nutrition_logs (meal_entry_id);',
+              );
+            }
+            if (from < 26) {
+              await m.addColumn(workoutLogs, workoutLogs.photoPath);
+              await m.addColumn(workoutLogs, workoutLogs.photoThumbPath);
+              await m.addColumn(workoutLogs, workoutLogs.photoExtraPaths);
+            }
+            if (from < 28) {
+              // Catalog schema v2. Written out rather than left to
+              // reconcileSchema so the upgrade is explicit and traceable in
+              // telemetry; reconcileSchema still covers devices that recorded
+              // 28 before all of this landed.
+              for (final column in [
+                exercises.status,
+                exercises.mergedInto,
+                exercises.modality,
+                exercises.mechanic,
+                exercises.forceVector,
+                exercises.movementPattern,
+                exercises.laterality,
+                exercises.difficulty,
+                exercises.trackingType,
+                exercises.loadMode,
+                exercises.supportsAddedWeight,
+                exercises.primaryEquipment,
+                exercises.bodyRegion,
+              ]) {
+                await m.addColumn(exercises, column);
+              }
+              for (final column in [
+                exerciseTranslations.instructions,
+                exerciseTranslations.cues,
+                exerciseTranslations.commonMistakes,
+                exerciseTranslations.searchTerms,
+                exerciseTranslations.translationStatus,
+                exerciseTranslations.sourceLang,
+                exerciseTranslations.license,
+                exerciseTranslations.licenseAuthor,
+              ]) {
+                await m.addColumn(exerciseTranslations, column);
+              }
+              await m.createTable(muscles);
+              await m.createTable(muscleTranslations);
+              await m.createTable(equipment);
+              await m.createTable(equipmentTranslations);
+              await m.createTable(exerciseMuscles);
+              await m.createTable(exerciseEquipment);
+              await m.createTable(exerciseTags);
+              await m.createTable(catalogLanguages);
+              await m.createTable(exerciseAliases);
+            }
+            if (from < 29) {
+              await m.addColumn(
+                routineExercises,
+                routineExercises.supersetGroup,
+              );
+              await m.addColumn(setLogs, setLogs.supersetGroup);
+            }
+            unawaited(TelemetryService.instance.trackDbMigrationStatus(
+              fromVersion: from,
+              toVersion: to,
+              success: true,
+            ));
+          } catch (e) {
+            unawaited(TelemetryService.instance.trackDbMigrationStatus(
+              fromVersion: from,
+              toVersion: to,
+              success: false,
+            ));
+            rethrow;
+          }
+        },
+      );
+}
+
+Future<void> _createPulsePersistenceSchema(GeneratedDatabase db) async {
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS pulse_hourly_aggregates (
+      bucket_start_ms INTEGER NOT NULL PRIMARY KEY,
+      bucket_end_ms INTEGER NOT NULL,
+      sample_count INTEGER NOT NULL,
+      min_bpm REAL NOT NULL,
+      max_bpm REAL NOT NULL,
+      sum_bpm REAL NOT NULL,
+      first_sample_ms INTEGER NOT NULL,
+      last_sample_ms INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT 'platform',
+      aggregation_version INTEGER NOT NULL DEFAULT 1,
+      updated_at_ms INTEGER NOT NULL
+    )
+  ''');
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_pulse_hourly_range ON pulse_hourly_aggregates(bucket_start_ms, bucket_end_ms)',
+  );
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS pulse_aggregate_metadata (
+      key TEXT NOT NULL PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    )
+  ''');
+}
+
+/// Sleep persistence schema foundations.
+///
+/// This follows a strict three-layer storage architecture:
+/// 1) raw imports (`sleep_raw_imports`) for archival/provenance/debugging,
+/// 2) canonical normalized records (`sleep_canonical_*`),
+/// 3) derived nightly outputs (`sleep_nightly_analyses`).
+///
+/// Versioning fields (`normalization_version`, `analysis_version`) are stored
+/// on canonical/derived records to support deterministic recomputation.
+Future<void> _createSleepPersistenceSchema(GeneratedDatabase db) async {
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS sleep_raw_imports (
+      id TEXT NOT NULL PRIMARY KEY,
+      source_platform TEXT NOT NULL,
+      source_app_id TEXT NULL,
+      source_confidence TEXT NULL,
+      source_record_hash TEXT NOT NULL,
+      import_status TEXT NOT NULL,
+      error_code TEXT NULL,
+      error_message TEXT NULL,
+      imported_at INTEGER NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000)
+    )
+  ''');
+
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS sleep_canonical_sessions (
+      id TEXT NOT NULL PRIMARY KEY,
+      raw_import_id TEXT NULL REFERENCES sleep_raw_imports(id) ON DELETE SET NULL,
+      source_platform TEXT NOT NULL,
+      source_app_id TEXT NULL,
+      source_confidence TEXT NULL,
+      source_record_hash TEXT NOT NULL,
+      normalization_version TEXT NOT NULL,
+      session_type TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER NOT NULL,
+      timezone TEXT NULL,
+      imported_at INTEGER NOT NULL,
+      normalized_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000)
+    )
+  ''');
+
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS sleep_canonical_stage_segments (
+      id TEXT NOT NULL PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sleep_canonical_sessions(id) ON DELETE CASCADE,
+      source_platform TEXT NOT NULL,
+      source_app_id TEXT NULL,
+      source_confidence TEXT NULL,
+      source_record_hash TEXT NOT NULL,
+      normalization_version TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER NOT NULL,
+      imported_at INTEGER NOT NULL,
+      normalized_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000)
+    )
+  ''');
+
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS sleep_canonical_heart_rate_samples (
+      id TEXT NOT NULL PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sleep_canonical_sessions(id) ON DELETE CASCADE,
+      source_platform TEXT NOT NULL,
+      source_app_id TEXT NULL,
+      source_confidence TEXT NULL,
+      source_record_hash TEXT NOT NULL,
+      normalization_version TEXT NOT NULL,
+      sampled_at INTEGER NOT NULL,
+      bpm REAL NOT NULL,
+      imported_at INTEGER NOT NULL,
+      normalized_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000)
+    )
+  ''');
+
+  await db.customStatement('''
+    CREATE TABLE IF NOT EXISTS sleep_nightly_analyses (
+      id TEXT NOT NULL PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sleep_canonical_sessions(id) ON DELETE CASCADE,
+      source_platform TEXT NOT NULL,
+      source_app_id TEXT NULL,
+      source_confidence TEXT NULL,
+      source_record_hash TEXT NOT NULL,
+      normalization_version TEXT NOT NULL,
+      analysis_version TEXT NOT NULL,
+      night_date TEXT NOT NULL,
+      score REAL NULL,
+      total_sleep_minutes INTEGER NULL,
+      sleep_efficiency_pct REAL NULL,
+      resting_heart_rate_bpm REAL NULL,
+      interruptions_count INTEGER NULL,
+      interruptions_wake_minutes INTEGER NULL,
+      score_completeness REAL NULL,
+      regularity_sri REAL NULL,
+      regularity_valid_days INTEGER NULL,
+      regularity_is_stable INTEGER NULL,
+      score_breakdown_json TEXT NULL,
+      analyzed_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000),
+      updated_at INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000)
+    )
+  ''');
+
+  // Optional physiological signals are planned as nullable scalar columns in
+  // canonical/derived tables (e.g. HRV/SpO₂/resp/temp delta) in future
+  // migrations instead of opaque blobs, except raw archival payload JSON.
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_raw_imports_imported_at ON sleep_raw_imports(imported_at)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_raw_imports_status_hash ON sleep_raw_imports(import_status, source_record_hash)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_sessions_range ON sleep_canonical_sessions(started_at, ended_at)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_sessions_hash ON sleep_canonical_sessions(source_record_hash)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_segments_session ON sleep_canonical_stage_segments(session_id)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_segments_range ON sleep_canonical_stage_segments(started_at, ended_at)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_hr_session_sampled ON sleep_canonical_heart_rate_samples(session_id, sampled_at)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_analyses_night ON sleep_nightly_analyses(night_date)',
+  );
+  await db.customStatement(
+    'CREATE INDEX IF NOT EXISTS idx_sleep_analyses_session ON sleep_nightly_analyses(session_id)',
+  );
+}
+
+LazyDatabase _openConnection() {
+  return LazyDatabase(() async {
+    final dbFolder = await getApplicationDocumentsDirectory();
+    final file = File(p.join(dbFolder.path, 'app_hybrid.sqlite'));
+    return NativeDatabase.createInBackground(
+      file,
+      setup: (rawDb) {
+        rawDb.execute('PRAGMA foreign_keys = ON;');
+      },
+    );
+  });
+}
+
+String calculateProductContentHash({
+  required String barcode,
+  required String name,
+  required String? brand,
+  required int calories,
+  required double protein,
+  required double carbs,
+  required double fat,
+  required double? sugar,
+  required double? fiber,
+  required double? salt,
+  required double? caffeine,
+  required double? caffeineMgPer100g,
+  required double? productQuantity,
+  required String? productQuantityUnit,
+  required bool isFluid,
+  required bool isLiquid,
+  required bool hadUserOverride,
+}) {
+  final parts = [
+    barcode,
+    name,
+    brand ?? 'null',
+    calories.toString(),
+    protein.toString(),
+    carbs.toString(),
+    fat.toString(),
+    sugar?.toString() ?? 'null',
+    fiber?.toString() ?? 'null',
+    salt?.toString() ?? 'null',
+    caffeine?.toString() ?? 'null',
+    caffeineMgPer100g?.toString() ?? 'null',
+    productQuantity?.toString() ?? 'null',
+    productQuantityUnit ?? 'null',
+    isFluid.toString(),
+    isLiquid.toString(),
+    hadUserOverride.toString(),
+  ];
+  final bytes = utf8.encode(parts.join('|'));
+  return sha256.convert(bytes).toString();
+}
+
+/// Column names of [table], or an empty set when the table does not exist.
+Future<Set<String>> _columnsOf(GeneratedDatabase db, String table) async {
+  final rows = await db.customSelect('PRAGMA table_info($table);').get();
+  return rows.map((row) => row.read<String>('name')).toSet();
+}
+
+Future<bool> _tableExists(GeneratedDatabase db, String table) async {
+  final columns = await _columnsOf(db, table);
+  return columns.isNotEmpty;
+}
+
+Future<bool> _columnExists(
+  GeneratedDatabase db,
+  String table,
+  String column,
+) async {
+  final columns = await _columnsOf(db, table);
+  return columns.contains(column);
+}
