@@ -28,6 +28,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Free disk space
+        # The Android toolchain (two NDKs + CMake) plus caches can exhaust the
+        # runner disk, so clear the big preinstalled packages first.
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
       - name: Set up Java JDK
         uses: actions/setup-java@v4
         with:
