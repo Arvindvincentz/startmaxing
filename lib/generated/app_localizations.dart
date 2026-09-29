@@ -11617,6 +11617,60 @@ abstract class AppLocalizations {
   /// **'Diagnostics and experimental options'**
   String get settingsDeveloperSubtitle;
 
+  /// No description provided for @settingsCheckUpdateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for update'**
+  String get settingsCheckUpdateTitle;
+
+  /// No description provided for @settingsCheckUpdateSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Look on the release channel for a newer build'**
+  String get settingsCheckUpdateSubtitle;
+
+  /// No description provided for @settingsCheckUpdateChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking for updates…'**
+  String get settingsCheckUpdateChecking;
+
+  /// No description provided for @settingsCheckUpdateUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re already on the latest build'**
+  String get settingsCheckUpdateUpToDate;
+
+  /// No description provided for @settingsCheckUpdateFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t check for updates right now'**
+  String get settingsCheckUpdateFailed;
+
+  /// No description provided for @appUpdateDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get appUpdateDialogTitle;
+
+  /// No description provided for @appUpdateDialogBody.
+  ///
+  /// In en, this message translates to:
+  /// **'A newer app build is ready to install.'**
+  String get appUpdateDialogBody;
+
+  /// No description provided for @appUpdateDialogDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download & install'**
+  String get appUpdateDialogDownload;
+
+  /// No description provided for @appUpdateDialogLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get appUpdateDialogLater;
+
   /// No description provided for @developerLabExperienceSection.
   ///
   /// In en, this message translates to:

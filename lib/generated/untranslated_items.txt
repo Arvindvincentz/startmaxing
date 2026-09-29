@@ -8,7 +8,16 @@
     "meal_photos",
     "no_progress_pics_yet",
     "zero_photos_today",
-    "workoutPhotoRemoveConfirm"
+    "workoutPhotoRemoveConfirm",
+    "settingsCheckUpdateTitle",
+    "settingsCheckUpdateSubtitle",
+    "settingsCheckUpdateChecking",
+    "settingsCheckUpdateUpToDate",
+    "settingsCheckUpdateFailed",
+    "appUpdateDialogTitle",
+    "appUpdateDialogBody",
+    "appUpdateDialogDownload",
+    "appUpdateDialogLater"
   ],
 
   "fr": [
@@ -19,7 +28,16 @@
     "food_progress",
     "meal_photos",
     "no_progress_pics_yet",
-    "zero_photos_today"
+    "zero_photos_today",
+    "settingsCheckUpdateTitle",
+    "settingsCheckUpdateSubtitle",
+    "settingsCheckUpdateChecking",
+    "settingsCheckUpdateUpToDate",
+    "settingsCheckUpdateFailed",
+    "appUpdateDialogTitle",
+    "appUpdateDialogBody",
+    "appUpdateDialogDownload",
+    "appUpdateDialogLater"
   ],
 
   "it": [
@@ -30,7 +48,16 @@
     "food_progress",
     "meal_photos",
     "no_progress_pics_yet",
-    "zero_photos_today"
+    "zero_photos_today",
+    "settingsCheckUpdateTitle",
+    "settingsCheckUpdateSubtitle",
+    "settingsCheckUpdateChecking",
+    "settingsCheckUpdateUpToDate",
+    "settingsCheckUpdateFailed",
+    "appUpdateDialogTitle",
+    "appUpdateDialogBody",
+    "appUpdateDialogDownload",
+    "appUpdateDialogLater"
   ],
 
   "ja": [
@@ -41,6 +68,15 @@
     "food_progress",
     "meal_photos",
     "no_progress_pics_yet",
-    "zero_photos_today"
+    "zero_photos_today",
+    "settingsCheckUpdateTitle",
+    "settingsCheckUpdateSubtitle",
+    "settingsCheckUpdateChecking",
+    "settingsCheckUpdateUpToDate",
+    "settingsCheckUpdateFailed",
+    "appUpdateDialogTitle",
+    "appUpdateDialogBody",
+    "appUpdateDialogDownload",
+    "appUpdateDialogLater"
   ]
 }

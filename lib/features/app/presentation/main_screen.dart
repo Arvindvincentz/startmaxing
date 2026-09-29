@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../core/performance/jank_route_observer.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../services/telemetry/telemetry_service.dart';
+import '../../../services/app_update_service.dart';
 import '../../../data/database_helper.dart';
 
 import '../../workout/data/sources/workout_local_data_source.dart';
@@ -1459,7 +1460,39 @@ class _MainScreenState extends State<MainScreen>
     await AppReviewService.instance.checkAndRequestReview(context);
     if (!mounted) return;
 
+    await _maybePromptAppUpdate();
+    if (!mounted) return;
+
     await _showTelemetryFollowUpIfDue();
+  }
+
+  /// Daily in-app update check against the private rolling release. Silent
+  /// unless a newer build exists, in which case the user gets the
+  /// download-and-install prompt (the system installer needs one tap).
+  Future<void> _maybePromptAppUpdate() async {
+    final info = await AppUpdateService.checkIfDue();
+    if (!mounted || info == null || !info.available) return;
+
+    final l10n = AppLocalizations.of(context)!;
+    final install = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.appUpdateDialogTitle),
+        content: Text(l10n.appUpdateDialogBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.appUpdateDialogLater),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.appUpdateDialogDownload),
+          ),
+        ],
+      ),
+    );
+    if (install != true || !mounted) return;
+    await AppUpdateService.downloadAndInstall();
   }
 
   /// The single follow-up to a telemetry question declined during onboarding.

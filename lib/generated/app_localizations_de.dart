@@ -6673,6 +6673,36 @@ class AppLocalizationsDe extends AppLocalizations {
       'Diagnose und experimentelle Optionen';
 
   @override
+  String get settingsCheckUpdateTitle => 'Check for update';
+
+  @override
+  String get settingsCheckUpdateSubtitle =>
+      'Look on the release channel for a newer build';
+
+  @override
+  String get settingsCheckUpdateChecking => 'Checking for updates…';
+
+  @override
+  String get settingsCheckUpdateUpToDate =>
+      'You\'re already on the latest build';
+
+  @override
+  String get settingsCheckUpdateFailed =>
+      'Couldn\'t check for updates right now';
+
+  @override
+  String get appUpdateDialogTitle => 'Update available';
+
+  @override
+  String get appUpdateDialogBody => 'A newer app build is ready to install.';
+
+  @override
+  String get appUpdateDialogDownload => 'Download & install';
+
+  @override
+  String get appUpdateDialogLater => 'Later';
+
+  @override
   String get developerLabExperienceSection => 'Erfahrungsstufe';
 
   @override

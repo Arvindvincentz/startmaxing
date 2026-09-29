@@ -32,6 +32,7 @@ import 'package:provider/provider.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../widgets/common/app_button.dart';
 import '../../../services/app_tour_service.dart';
+import '../../../services/app_update_service.dart';
 import '../../../services/telemetry/telemetry_service.dart';
 import '../../../widgets/common/app_restart.dart';
 
@@ -64,6 +65,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool hasStepsSettingsChanged = false;
   bool _isLocalResetRunning = false;
   bool _isTelemetryOptedIn = false;
+  bool _isCheckingForUpdate = false;
 
   @override
   void initState() {
@@ -633,6 +635,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   wrapInCard: false,
                 ),
                 const Divider(height: 1),
+                _buildNavigationCard(
+                  context: context,
+                  icon: LucideIcons.refresh_cw,
+                  title: l10n.settingsCheckUpdateTitle,
+                  subtitle: _isCheckingForUpdate
+                      ? l10n.settingsCheckUpdateChecking
+                      : l10n.settingsCheckUpdateSubtitle,
+                  tileKey: const Key('settings_check_update_tile'),
+                  onTap: _checkForAppUpdate,
+                  wrapInCard: false,
+                ),
+                const Divider(height: 1),
                 PlatformAdaptiveSwitchListTile(
                   secondary: Icon(
                     LucideIcons.chart_bar,
@@ -910,6 +924,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // MaterialPageRoute transitions without CardMorphRoute: settings items are
   // configuration rows within categorized sections rather than standalone primary
   // content entities where card expansion would feel unnatural.
+  /// Checks the private release channel for a newer build and, when one
+  /// exists, offers the in-app download (the native engine opens the system
+  /// installer).
+  Future<void> _checkForAppUpdate() async {
+    if (_isCheckingForUpdate) return;
+    setState(() => _isCheckingForUpdate = true);
+    final info = await AppUpdateService.checkNow();
+    if (!mounted) return;
+    setState(() => _isCheckingForUpdate = false);
+
+    final l10n = AppLocalizations.of(context)!;
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.settingsCheckUpdateFailed)),
+      );
+      return;
+    }
+    if (!info.available) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.settingsCheckUpdateUpToDate)),
+      );
+      return;
+    }
+
+    final install = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.appUpdateDialogTitle),
+        content: Text(l10n.appUpdateDialogBody),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.appUpdateDialogLater),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.appUpdateDialogDownload),
+          ),
+        ],
+      ),
+    );
+    if (install != true || !mounted) return;
+
+    final started = await AppUpdateService.downloadAndInstall();
+    if (!mounted || started) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l10n.settingsCheckUpdateFailed)),
+    );
+  }
+
   Widget _buildNavigationCard({
     required BuildContext context,
     required IconData icon,
